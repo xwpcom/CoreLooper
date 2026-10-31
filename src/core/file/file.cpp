@@ -887,7 +887,7 @@ int File::GetFileSystemInfo(const char *path, DWORD& totalKB, DWORD& freeKB)
 #if defined _CONFIG_HI3516 && !defined _DEBUG
 	{
 		string dir = path;
-		if (dir.Find("/nfs") != -1)
+		if (dir.find("/nfs") != -1)
 		{
 			LogW(TAG,"skip [%s]", dir.c_str());
 			return -1;

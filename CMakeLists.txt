@@ -85,8 +85,13 @@ message(STATUS "CXX_FLAGS = " ${CMAKE_CXX_FLAGS} " " ${CMAKE_CXX_FLAGS_${BUILD_T
 add_subdirectory(src)
 if(_CONFIG_INGENIC)
 else(_CONFIG_INGENIC)
-add_subdirectory(projects/libcrypt)
-add_subdirectory(projects/libhttp)
+
+	if(_CONFIG_HI3516)
+	else(_CONFIG_HI3516)
+		add_subdirectory(projects/libcrypt)
+		add_subdirectory(projects/libhttp)
+	endif(_CONFIG_HI3516)
+
 endif(_CONFIG_INGENIC)
 
 add_subdirectory(${WOLFSSL_DIR})

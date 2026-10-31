@@ -22,7 +22,7 @@ set(SRC_LIST
 	${SRC}
 	${SRC_INGENIC}
 	)
-
+message(STATUS " add libcrypt")
 add_library(${TARGET_APP} ${SRC_LIST})
 set_target_properties(${TARGET_APP} PROPERTIES RUNTIME_OUTPUT_DIRECTORY /home/bear/work/nfs)
 
