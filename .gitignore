@@ -3,7 +3,9 @@
 .idea
 bin
 Debug
+Debug_*
 Release
+Release_*
 x64
 .svn
 .vs
