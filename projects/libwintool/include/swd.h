@@ -65,6 +65,8 @@ typedef int   (WINAPI* JLINK_DownloadFile)(LPCSTR file, DWORD addr);
 typedef void  (WINAPI* JLINK_BeginDownload)(int32_t reservedFlags);
 typedef int   (WINAPI* JLINK_EndDownload)();
 typedef void  (WINAPI* JLINK_EMU_GetProductName)(char* pBuffer, uint32_t BufferSize);
+typedef void  (WINAPI* JLINK_EnableLog)(JLINKARM_LOG* pfLog);
+typedef void  (WINAPI* JLINK_SetWarnOutHandler)(JLINKARM_LOG* pfLog);
 struct tagJLink
 {
 	tagJLink()

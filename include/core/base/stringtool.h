@@ -21,6 +21,7 @@ std::string StringFormat(const char* format, Args ... args)
 class CORE_EXPORT StringTool
 {
 public:
+	static size_t strBytes(const char* text) { return text ? strlen(text) : 0; }
 	static int ByteToHexChar(const unsigned char* pByte, int cbByte, char* dest, int destBytes);
 	static int HexCharToByte(const char* pSrc, unsigned char* pDst, int cbDst);
 	static int AppendText(char* dst, int dstBytes, const char* text);

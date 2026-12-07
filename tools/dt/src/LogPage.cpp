@@ -220,7 +220,7 @@ int LogPage::Init()
 	}
 
 #ifdef _DEBUG
-	SetTimer(eTimer_Test, 1000);
+	//SetTimer(eTimer_Test, 1000);
 #endif
 
 	{
