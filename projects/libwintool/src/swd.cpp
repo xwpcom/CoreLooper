@@ -1,4 +1,5 @@
 ﻿#include "stdafx.h"
+#include "core/base/shelltool.h"
 #include "include/swd.h"
 using namespace Bear::Core;
 
@@ -14,11 +15,22 @@ static const char* TAG = "swd";
 
 int Swd::initApi()
 {
-	auto file = "JLinkARM.dll";
-	auto hModule = LoadLibraryA(file);
+	//加载和 exe 同目录的 JLinkARM.dll(随程序一起打包),不绑定本机 SEGGER 安装路径,
+	//车间机器不装 J-Link 也能跑。打包时要放内置 GD32F425 原生算法的新版,
+	//老版不认识 GD32F425,只能退回 JLinkDevices.xml 里的通用 FLM,烧录慢约3倍
+	auto file = ShellTool::GetAppPath() + "/JLinkARM.dll";
+	//用完整路径+ALTERED_SEARCH_PATH,让 DLL 的依赖项也从它自己所在目录找,不受当前工作目录影响
+	auto hModule = LoadLibraryExA(file.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 	if (!hModule)
 	{
-		LogW(TAG, "no found:%s",file);
+		//从其它目录启动 exe 时取不到,退回默认搜索顺序
+		LogW(TAG, "no found %s, fallback to default search", file.c_str());
+		file = "JLinkARM.dll";
+		hModule = LoadLibraryA(file.c_str());
+	}
+	if (!hModule)
+	{
+		LogW(TAG, "no found:%s", file.c_str());
 		return -1;
 	}
 
@@ -28,18 +40,20 @@ int Swd::initApi()
 
 	//JLink.SetLogFile((ShellTool::GetAppPath()+"/jlink.log").c_str());
 
-	//auto dllVer = JLink.GetDLLVersion();
-	//LogV(TAG, "dllVer=0x%04x", dllVer);
+	//打印实际生效的 DLL 和版本,便于确认是否真的用上了新版
+	{
+		char dllPath[MAX_PATH] = { 0 };
+		GetModuleFileNameA(hModule, dllPath, sizeof(dllPath));
+		LogV(TAG, "JLinkARM=[%s],dllVer=0x%04x", dllPath, JLink.GetDLLVersion());
+	}
 
 	return 0;
 }
 
 /*
-C:\Program Files (x86)\SEGGER\JLink下面的
-Devices
-JLinkARM.dll
-JLinkDevices.xml
-要放在运行目录中
+JLinkARM.dll 取和 exe 同目录的那份,随程序一起打包,不依赖本机是否安装 SEGGER J-Link
+Devices 和 JLinkDevices.xml 也放在运行目录中,由 JLinkManager 用
+JLinkDevicesXMLPath 命令显式指到 jlink 子目录(华大 HC32F46x 等自建条目靠它)
 */
 int Swd::init()
 {
