@@ -371,6 +371,26 @@ int CDT::operator()( const char* lpszFormat, ... )
 	return 0;
 }
 #else
+// 终端日志按级别着色(仅Linux的ANSI转义序列;文件日志/回调/gLogCB输出不受影响)
+// XiongWanPing 2026.12.10
+static inline const char* logLevelColor(int nLevel)
+{
+#ifdef __linux__
+	switch (nLevel)
+	{
+	case DT_VERBOSE: return "\033[90m";   // 灰:流水
+	case DT_DEBUG:   return "\033[36m";   // 青
+	case DT_INFO:    return "\033[32m";   // 绿
+	case DT_WARN:    return "\033[33m";   // 黄
+	case DT_ERROR:   return "\033[1;31m"; // 亮红
+	default:         return "";
+	}
+#else
+	(void)nLevel;
+	return "";
+#endif
+}
+
 int CLog::operator()(const char* tag, const char* lpszFormat, ...)
 {
 	/*
@@ -504,7 +524,7 @@ int CLog::operator()(const char* tag, const char* lpszFormat, ...)
 		}
 	}
 #else
-	printf("%s\n", szMsg);
+	printf("%s%s\033[0m\n", logLevelColor(nLevel), szMsg);
 
 	if (gLogCB)
 	{
@@ -649,7 +669,7 @@ int CLog::operator()(const string& tag, const char* lpszFormat, ...)
 		}
 	}
 #else
-	printf("%s\n", szMsg);
+	printf("%s%s\033[0m\n", logLevelColor(nLevel), szMsg);
 
 	if (gLogCB)
 	{
@@ -778,7 +798,7 @@ int CDT::operator()( const char* lpszFormat, ... )
 		}
 	}
 #else
-	printf("%s\n",szMsg);
+	printf("%s%s\033[0m\n", logLevelColor(nLevel), szMsg);
 #endif
 
 
