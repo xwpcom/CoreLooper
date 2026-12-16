@@ -23,18 +23,20 @@ LRESULT WndManager::OnSelfDelete(WPARAM, LPARAM)
 
 void WndManager::DestroyInstance()
 {
-	if (gInstance)
+	auto obj = gInstance;
+	if (!obj)
 	{
-		/*
-		HWND hwnd = gInstance->GetSafeHwnd();
-		// ask the window to delete itself on its own message thread
-		if (hwnd)
-			::PostMessage(hwnd, WM_SELF_DELETE, 0, 0);
-		else
-			delete gInstance;
-		gInstance = nullptr;
-		*/
+		return;
 	}
+
+	//必须在本窗口所属线程(UI线程)调用:先让MFC摘掉句柄映射,再放C++对象。
+	//留到线程退出时由user32拆窗,AfxWinTerm已释放MFC模块状态,派发会踩空
+	gInstance = nullptr;
+	if (obj->GetSafeHwnd())
+	{
+		obj->DestroyWindow();
+	}
+	delete obj;
 }
 
 WndManager* WndManager::Instance()

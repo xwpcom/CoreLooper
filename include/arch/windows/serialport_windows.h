@@ -49,6 +49,7 @@ public:
 protected:
 	void OnCreate();
 	void OnDestroy();
+	void OnTimer(long timerId);
 
 	virtual int DispatchIoContext(IoContext *context, DWORD bytes);
 
@@ -60,6 +61,12 @@ protected:
 	int OnRecv(IoContext *context, DWORD bytes);
 	int OnSendDone(IoContext *context, DWORD bytes);
 	int SendOutBox();
+	//关闭收尾:未决事务清零后才真正CloseHandle,超时的交给线程池兜底
+	void TryFinishClose();
+
+	long mTimer_close = 0;
+	HANDLE mPendingCloseHandle = INVALID_HANDLE_VALUE;
+	ULONGLONG mCloseDeadlineTick = 0;
 
 	int mBaudRate = 115200;
 	string mDeviceName;// CString com = "\\\\.\\COM48";

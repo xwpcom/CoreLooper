@@ -9,6 +9,12 @@ namespace Core {
 using namespace FileSystem;
 static const char* TAG = "SerialPort";
 
+//PTP_SIMPLE_CALLBACK约定是__stdcall,lambda(__cdecl)不能直接转
+static VOID __stdcall CloseHandleOnWorker(PTP_CALLBACK_INSTANCE, PVOID ctx)
+{
+	CloseHandle((HANDLE)ctx);
+}
+
 SerialPort_Windows::SerialPort_Windows()
 {
 	SetObjectName("SerialPort_Windows");
@@ -221,7 +227,45 @@ void SerialPort_Windows::OnDestroy()
 {
 	//DV("%s,this=%p", __func__,this);
 	Close();
+	//OnDestroy可能在IOCP派发之外被触发,给未归还的句柄最后一次回收机会
+	TryFinishClose();
 	__super::OnDestroy();
+}
+
+void SerialPort_Windows::OnTimer(long timerId)
+{
+	if (timerId == mTimer_close)
+	{
+		//兜底:驱动不配合(拔线假死)时完成包不会来,交给线程池去CloseHandle
+		//当前looper绝不自愈,卡死的那条线程由工作线程吞掉
+		if (mPendingCloseHandle != INVALID_HANDLE_VALUE
+			&& GetTickCount64() >= mCloseDeadlineTick)
+		{
+			auto h = mPendingCloseHandle;
+			if (TrySubmitThreadpoolCallback(CloseHandleOnWorker, (PVOID)h, nullptr))
+			{
+				LogW(TAG, "serial close deferred to threadpool,handle=%p", h);
+				mPendingCloseHandle = INVALID_HANDLE_VALUE;
+				KillTimer(mTimer_close);
+
+				//句柄已交给工作线程,完成包不能再指望它归还自引用,否则退出照样卡
+				if (mIoContextRecv.mBusying)
+				{
+					mIoContextRecv.mBusying = false;
+					PostDispose(mIoContextRecv.mBaseClient);
+				}
+				if (mIoContextSend.mBusying)
+				{
+					mIoContextSend.mBusying = false;
+					PostDispose(mIoContextSend.mBaseClient);
+				}
+			}
+			//提交失败则下个节拍再试
+			return;
+		}
+		return;
+	}
+	__super::OnTimer(timerId);
 }
 
 int SerialPort_Windows::Connect(Bundle& info)
@@ -239,11 +283,25 @@ void SerialPort_Windows::Close()
 	bool needFireEvent = false;
 	if (mFile != INVALID_HANDLE_VALUE)
 	{
-		CloseHandle(mFile);
+		//重叠读还挂在驱动上时直接CloseHandle,调用线程会被钉进内核等IRP返回,
+		//拔线假死时这条IRP永不完成,整个looper连带进程都杀不掉(BearStudio僵死根因)。
+		//正确顺序:先CancelIoEx(非阻塞)通知驱动中止,再把句柄挂起,等完成包到齐后回收。
+		if (mIoContextRecv.mBusying || mIoContextSend.mBusying)
+		{
+			CancelIoEx(mFile, nullptr);
+		}
+		mPendingCloseHandle = mFile;
 		mFile = INVALID_HANDLE_VALUE;
 		needFireEvent = true;
+
+		//给驱动1秒归还完成包,超时走线程池兜底
+		mCloseDeadlineTick = GetTickCount64() + 1000;
+		SetTimer(mTimer_close, 200);
 	}
 
+	//未在途的io不会再有完成包,必须在这里主动归还自引用。
+	//mBaseClient是对象指向自己的shared_ptr,不还则child永不消亡,
+	//MainLooper的CanQuitLooperNow()会一直等这个串口
 	if (!mIoContextSend.mBusying)
 	{
 		PostDispose(mIoContextSend.mBaseClient);
@@ -255,10 +313,28 @@ void SerialPort_Windows::Close()
 
 	if (needFireEvent)
 	{
+		TryFinishClose();
 		OnClose();
 	}
 
 	__super::Close();
+}
+
+//未决事务清零才真正归还句柄;句柄已交给线程池兜底时这里无事可做
+void SerialPort_Windows::TryFinishClose()
+{
+	if (mPendingCloseHandle == INVALID_HANDLE_VALUE)
+	{
+		return;
+	}
+	if (mIoContextRecv.mBusying || mIoContextSend.mBusying)
+	{
+		return;
+	}
+	CloseHandle(mPendingCloseHandle);
+	LogV(TAG, "serial handle released after io drained");
+	mPendingCloseHandle = INVALID_HANDLE_VALUE;
+	KillTimer(mTimer_close);
 }
 
 int SerialPort_Windows::Send(LPVOID data, int dataLen)
@@ -437,8 +513,10 @@ int SerialPort_Windows::OnRecv(IoContext *context, DWORD bytes)
 	if (!context->mBusying)
 	{
 		//DV("no recv serial port any more");
+		//PostDispose只解决对象寿命,句柄归还在TryFinishClose里
 		PostDispose(context->mBaseClient);
 	}
+	TryFinishClose();
 
 	return 0;
 }
@@ -454,6 +532,7 @@ int SerialPort_Windows::OnSendDone(IoContext *context, DWORD bytes)
 	{
 		context->mSock = INVALID_SOCKET;
 		PostDispose(context->mBaseClient);
+		TryFinishClose();
 		return 0;
 	}
 	else
