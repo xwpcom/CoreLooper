@@ -27,6 +27,13 @@ public:
 	sigslot::signal2 < Handler*, const string&> SignalDownloadFileDone;
 
 	unordered_map<string, string>  mAckHeaders;
+
+	//HTTP状态码(200/302/401...)。回调里的error只反映连接和收发是否成功,
+	//服务端返回错误页时error仍然是0,要看状态码只能取这里
+	int GetAckCode()const
+	{
+		return mAckInfo.mHttpAckCode;
+	}
 	
 	void SetHttpAction(const string& action)
 	{
