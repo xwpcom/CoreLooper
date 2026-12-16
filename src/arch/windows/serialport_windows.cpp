@@ -122,11 +122,17 @@ void SerialPort_Windows::OnCreate()
 		{
 			DCB dcb = { 0 };
 			dcb.DCBlength = sizeof(dcb);
-			ok &= GetCommState(mFile, &dcb);
+			if (!GetCommState(mFile, &dcb))
+			{
+				//拿不到当前dcb时dcb还是全0,后面SetCommState会把口配成无效值,
+				//上层却收到"打开成功";这里直接判定失败,句柄交给Destroy回收
+				LogW(TAG, "GetCommState fail,err=%d,device=%s", GetLastError(), mDeviceName.c_str());
+				Destroy();
+				return;
+			}
 
 			//SetCommMask(mFile, EV_CTS | EV_DSR|0xFFFF);
 
-			ASSERT(ok);
 			dcb.BaudRate = mBaudRate;// mBaudRate;// 9600; 
 			dcb.ByteSize = 8;//8; 
 			dcb.Parity = NOPARITY;
@@ -135,7 +141,11 @@ void SerialPort_Windows::OnCreate()
 			dcb.fParity = FALSE;
 
 			ok&= SetCommState(mFile, &dcb);
-			ASSERT(ok);
+			if (!ok)
+			{
+				//部分虚拟串口会拒绝参数,不当硬失败只记日志
+				LogW(TAG, "SetCommState fail,err=%d,device=%s", GetLastError(), mDeviceName.c_str());
+			}
 
 		}
 		
@@ -460,6 +470,10 @@ int SerialPort_Windows::DispatchIoContext(IoContext *context, DWORD bytes)
 
 int SerialPort_Windows::OnRecv(IoContext *context, DWORD bytes)
 {
+	//last error要在函数第一句取:中间任何API调用都会覆盖它,
+	//等到bytes==0分支再取,拿到的可能已经不是这次完成的状态码
+	DWORD lastError = GetLastError();
+
 	ASSERT(context == &this->mIoContextRecv);
 
 	context->mBusying = false;
@@ -490,7 +504,7 @@ int SerialPort_Windows::OnRecv(IoContext *context, DWORD bytes)
 	}
 	else if (bytes == 0)
 	{
-		auto error = GetLastError();
+		auto error = lastError;
 		{
 			static int idx = -1;
 			++idx;
