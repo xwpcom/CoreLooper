@@ -18,7 +18,7 @@ TEST_CLASS(JcpTests)
 public:
 	TEST_METHOD(jcpDemo)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			long mTimer_checkCreateClient = 0;
 			weak_ptr<JcpClient> mClient;

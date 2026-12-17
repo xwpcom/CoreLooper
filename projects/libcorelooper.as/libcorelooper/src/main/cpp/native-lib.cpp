@@ -7,9 +7,9 @@ using namespace Bear::Core::Net;
 
 static const char* TAG = "MainLooper";
 
-class MainLooper:public MainLooper_
+class MainLooper:public MainLooperBase
 {
-    SUPER(MainLooper_)
+    SUPER(MainLooperBase)
 public:
 	shared_ptr<Event> mSelfExitEvent;
     IniFile mIni;

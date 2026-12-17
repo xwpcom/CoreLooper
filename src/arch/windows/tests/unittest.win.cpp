@@ -32,7 +32,7 @@ TEST_CLASS(Core_Windows)
 public:
 	TEST_METHOD(IoIdleTest)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			long mTimer_Test=0;
 			void OnCreate()
@@ -61,7 +61,7 @@ public:
 
 	TEST_METHOD(TcpListener_)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{

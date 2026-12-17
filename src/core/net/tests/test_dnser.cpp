@@ -10,9 +10,9 @@ namespace Dns_UnitTest
 {
 TEST_CLASS(_Dnser)
 {
-	class MainLooper :public MainLooper_
+	class MainLooper :public MainLooperBase
 	{
-		SUPER(MainLooper_);
+		SUPER(MainLooperBase);
 	public:
 
 	protected:

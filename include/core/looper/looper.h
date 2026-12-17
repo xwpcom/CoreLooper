@@ -36,11 +36,11 @@ class DelayExitRunnable :public Runnable
 };
 
 //main looper helper
-class CORE_EXPORT MainLooper_ :public Looper
+class CORE_EXPORT MainLooperBase :public Looper
 {
 	SUPER(Looper);
 public:
-	MainLooper_()
+	MainLooperBase()
 	{
 		auto name = "MainLooper";
 		SetObjectName(name);

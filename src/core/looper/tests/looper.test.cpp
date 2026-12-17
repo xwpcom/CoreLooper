@@ -42,7 +42,7 @@ TEST_CLASS(Looper_)
 public:
 	TEST_METHOD(dnsLooper)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			enum
 			{
@@ -110,7 +110,7 @@ public:
 	}
 	TEST_METHOD(mainLooper)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			long mTimer_test = 0;
 			void OnCreate()
@@ -148,7 +148,7 @@ public:
 		改动后如果真挂死,会表现为应答超时,所以这里断言整个过程一次超时都没有发生。
 		*/
 		auto timeoutBefore = LooperImpl::GetGlobalSendAckTimeoutCount();
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			enum
 			{
@@ -431,7 +431,7 @@ public:
 			Assert::IsTrue(tokenA != b->GetRegistryToken());
 		}
 
-		class RootLooper :public MainLooper_
+		class RootLooper :public MainLooperBase
 		{
 		public:
 			bool mFoundBoth = false;

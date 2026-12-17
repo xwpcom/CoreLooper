@@ -13,7 +13,7 @@ enum
 
 //XiongWanPing 2019.10.01
 
-class CORE_EXPORT MfcMainLooper :public MainLooper_
+class CORE_EXPORT MfcMainLooper :public MainLooperBase
 {
 	friend class WndManager;
 public:

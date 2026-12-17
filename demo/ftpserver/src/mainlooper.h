@@ -1,8 +1,8 @@
 #pragma once
 
-class MainLooper :public Bear::Core::MainLooper_
+class MainLooper :public Bear::Core::MainLooperBase
 {
-	SUPER(MainLooper_)
+	SUPER(MainLooperBase)
 public:
 	MainLooper();
 

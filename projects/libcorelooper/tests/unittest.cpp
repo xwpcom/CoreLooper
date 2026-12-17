@@ -63,7 +63,7 @@ TEST_CLASS(_TestCPP11)
 				}
 			};
 
-			class MainLooper :public MainLooper_
+			class MainLooper :public MainLooperBase
 			{
 				void OnCreate()
 				{
@@ -128,7 +128,7 @@ TEST_CLASS(_TestCPP11)
 				}
 			};
 
-			class MainLooper :public MainLooper_
+			class MainLooper :public MainLooperBase
 			{
 				void OnCreate()
 				{
@@ -538,9 +538,9 @@ public:
 			}
 		};
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
-			SUPER(MainLooper_);
+			SUPER(MainLooperBase);
 
 			void OnCreate()
 			{
@@ -576,7 +576,7 @@ public:
 
 	TEST_METHOD(testPost)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -612,7 +612,7 @@ public:
 	}
 	TEST_METHOD(TestCopyFile)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -669,7 +669,7 @@ public:
 			}
 		};
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -771,7 +771,7 @@ public:
 			}
 		};
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -802,7 +802,7 @@ public:
 
 	TEST_METHOD(TestAndroidStyleMessage)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 
 			void OnCreate()
@@ -899,7 +899,7 @@ public:
 
 		};
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -1025,7 +1025,7 @@ public:
 			}
 		};
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 		protected:
 			void OnCreate()
@@ -1057,7 +1057,7 @@ public:
 
 	TEST_METHOD(CreateCrossLooperHandlerEx)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -1202,7 +1202,7 @@ public:
 		{
 		};
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -1245,7 +1245,7 @@ public:
 	TEST_METHOD(SmartTlsLooper_)
 	{
 		
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			enum
 			{
@@ -1349,7 +1349,7 @@ public:
 
 	TEST_METHOD(TestCreate)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -1370,7 +1370,7 @@ public:
 	//正常情况不应该这样使用
 	TEST_METHOD(TestAddChild)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -1431,7 +1431,7 @@ public:
 	TEST_METHOD(Looper_SpecialUsage)
 	{
 		{
-			class MainLooper :public MainLooper_
+			class MainLooper :public MainLooperBase
 			{
 			protected:
 				void OnCreate()
@@ -1526,7 +1526,7 @@ public:
 
 	TEST_METHOD(CreateCrossLooperHandler)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 		protected:
 			void OnCreate()
@@ -1655,7 +1655,7 @@ public:
 	TEST_METHOD(SendMessageSpeed)
 	{
 		static bool bindCPU = false;
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 		protected:
 			void OnCreate()
@@ -1716,7 +1716,7 @@ public:
 	TEST_METHOD(CreateStackHandler)
 	{
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 		protected:
 			void OnCreate()
@@ -1824,7 +1824,7 @@ public:
 			shared_ptr<BigBuffer> mBigBuffer;
 		};
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 		protected:
 			long mTimer_test = 0;
@@ -1864,7 +1864,7 @@ public:
 
 	TEST_METHOD(TestChannel)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 		protected:
 			void OnCreate()
@@ -1893,7 +1893,7 @@ public:
 
 	TEST_METHOD(fileLogger)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 		protected:
 			void OnCreate()
@@ -2004,7 +2004,7 @@ public:
 	
 	TEST_METHOD(TestSendMessage)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -2129,7 +2129,7 @@ public:
 			}
 		};
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 		protected:
 			void OnCreate()
@@ -2306,7 +2306,7 @@ public:
 	//不需要返回时，也没有入参
 	TEST_METHOD(TestMain_Simple)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -2327,7 +2327,7 @@ public:
 	//需要返回值，有入参
 	TEST_METHOD(TestMain)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 		public:
 			void ParseCommandLine(int argc, const char *argv[])
@@ -3154,7 +3154,7 @@ public:
 
 		};
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -3193,7 +3193,7 @@ public:
 			所以这个looper必须真正注册成主looper，否则定时任务触发时解引用空指针直接C0000005，
 			用例崩在自己的执行线程上，还会连累同一个testhost里后续所有StartRun()用例。
 			*/
-			class MainLooper :public MainLooper_
+			class MainLooper :public MainLooperBase
 			{
 				void OnCreate()
 				{
@@ -3304,7 +3304,7 @@ public:
 		//auto tlsLooper = Looper::BindTLSLooper();
 		auto event = make_shared<Event>();
 		{
-			auto looper = make_shared<MainLooper_>();
+			auto looper = make_shared<MainLooperBase>();
 			looper->SetExitEvent(event);
 			auto ret = looper->Start();
 
@@ -3546,7 +3546,7 @@ public:
 	//必须在触发OnCreate之后才能调用
 	TEST_METHOD(Timer_SetTimerPerformance)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 		protected:
 			void OnCreate()
@@ -3663,9 +3663,9 @@ public:
 	//测试发现windows下timer精度在16ms左右，主要是线程切换引起
 	TEST_METHOD(TestDelta)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
-			SUPER(MainLooper_);
+			SUPER(MainLooperBase);
 
 			void OnCreate()
 			{
@@ -3972,7 +3972,7 @@ public:
 
 	TEST_METHOD(udpServer)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{

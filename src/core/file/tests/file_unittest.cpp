@@ -1,8 +1,8 @@
 #include "../core/base/base.inl"
 using namespace Bear::Core;
-class MainLooper :public MainLooper_
+class MainLooper :public MainLooperBase
 {
-	SUPER(MainLooper_)
+	SUPER(MainLooperBase)
 protected:
 	long  mTimerDelayExit = 0;
 	long  mTimerTest = 0;

@@ -12,9 +12,9 @@ JniMainLooper用法:
 .JniMainLooper作为c++ main looper,一直运行，不提供退出机制
 .java native类对象映射到c++ handler对象,此handler对象绑定在JniMainLooper中，可以create,destroy
 */
-class CORE_EXPORT JniMainLooper :public MainLooper_
+class CORE_EXPORT JniMainLooper :public MainLooperBase
 {
-	SUPER(MainLooper_);
+	SUPER(MainLooperBase);
 public:
 	JniMainLooper();
 

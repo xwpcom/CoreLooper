@@ -204,7 +204,7 @@ public:
 
 	TEST_METHOD(Http_Https_Server_Demo)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -274,7 +274,7 @@ public:
 	
 	TEST_METHOD(Http_simple_web_server)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -295,7 +295,7 @@ public:
 
 	TEST_METHOD(Tree)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -365,7 +365,7 @@ public:
 	TEST_METHOD(HttpDownload)
 	{
 		//测试http下载速度,可用来测试设备和电脑之间的网络连接速度，稳定性等指标
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -404,7 +404,7 @@ public:
 
 	TEST_METHOD(HttpsGet2)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -436,7 +436,7 @@ public:
 	}
 	TEST_METHOD(HttpsGet)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -470,7 +470,7 @@ public:
 	
 	TEST_METHOD(HttpGet_)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			string mTag = "httpGet";
 			void OnCreate()
@@ -506,7 +506,7 @@ public:
 		//http://www.blue-zero.com/WebSocket/
 		//注意要在路由器做端口映射，然后采用wan ip,不能使用lan/local ip
 		//ws://219.133.68.41:8080
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -636,7 +636,7 @@ public:
 		最近发现iot经常crash在libhttp.dll,call stack耗尽，导致没法生成.dmp文件
 		*/
 
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			long mTimer_Test=0;
 			void OnCreate()
@@ -772,7 +772,7 @@ public:
 
 	TEST_METHOD(uploadFile)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -845,7 +845,7 @@ public:
 
 	TEST_METHOD(testHttpPost)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -896,7 +896,7 @@ TEST_CLASS(Telnet_)
 {
 	TEST_METHOD(telnetConnect)
 	{
-		class MainLooper :public MainLooper_
+		class MainLooper :public MainLooperBase
 		{
 			void OnCreate()
 			{
@@ -926,9 +926,9 @@ int main()
 {
 	LogV(TAG, "%s",__func__);
 
-	class MainLooper :public MainLooper_
+	class MainLooper :public MainLooperBase
 	{
-		SUPER(MainLooper_);
+		SUPER(MainLooperBase);
 		int mCount = 1;
 		int mAcked = 0;
 
