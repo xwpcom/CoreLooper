@@ -10,6 +10,7 @@
 #include "net/udpserver.h"
 #include "arch/windows/udpclient_windows.h"
 #include <cmath>
+#include "test_main_looper.h"
 
 
 #ifdef _MSC_VER_DEBUG
@@ -41,6 +42,16 @@ namespace CPP11_Test
 TEST_CLASS(_TestCPP11)
 	{
 	public:
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	用例在同一testhost里串行跑，gMainLooper又是只允许注册一次的进程级裸指针，
+	任何用例起了主looper不收尾都会串到后面的用例上，所以每个用例结束统一回收。
+	*/
+	TEST_METHOD_CLEANUP(ReapMainLooper)
+	{
+		TestMainLooper::QuitAndReap();
+	}
+
 		TEST_METHOD(_bind)
 		{
 			class DemoLooper:public Looper
@@ -471,6 +482,16 @@ namespace UnitTest
 TEST_CLASS(Sigslot_)
 {
 public:
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	用例在同一testhost里串行跑，gMainLooper又是只允许注册一次的进程级裸指针，
+	任何用例起了主looper不收尾都会串到后面的用例上，所以每个用例结束统一回收。
+	*/
+	TEST_METHOD_CLEANUP(ReapMainLooper)
+	{
+		TestMainLooper::QuitAndReap();
+	}
+
 	TEST_METHOD(Base)
 	{
 		class EventSource :public Handler
@@ -543,6 +564,16 @@ public:
 TEST_CLASS(Handler_)
 {
 public:
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	用例在同一testhost里串行跑，gMainLooper又是只允许注册一次的进程级裸指针，
+	任何用例起了主looper不收尾都会串到后面的用例上，所以每个用例结束统一回收。
+	*/
+	TEST_METHOD_CLEANUP(ReapMainLooper)
+	{
+		TestMainLooper::QuitAndReap();
+	}
+
 	TEST_METHOD(testPost)
 	{
 		class MainLooper :public MainLooper_
@@ -1585,6 +1616,16 @@ static atomic_int gWorkLooperTimes = 0;
 TEST_CLASS(Core)
 {
 public:
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	用例在同一testhost里串行跑，gMainLooper又是只允许注册一次的进程级裸指针，
+	任何用例起了主looper不收尾都会串到后面的用例上，所以每个用例结束统一回收。
+	*/
+	TEST_METHOD_CLEANUP(ReapMainLooper)
+	{
+		TestMainLooper::QuitAndReap();
+	}
+
 	TEST_METHOD(TestMessage)
 	{
 		//仿Android.os.Message
@@ -3070,6 +3111,16 @@ public:
 TEST_CLASS(AsyncTask_UnitTest)
 {
 public:
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	用例在同一testhost里串行跑，gMainLooper又是只允许注册一次的进程级裸指针，
+	任何用例起了主looper不收尾都会串到后面的用例上，所以每个用例结束统一回收。
+	*/
+	TEST_METHOD_CLEANUP(ReapMainLooper)
+	{
+		TestMainLooper::QuitAndReap();
+	}
+
 	TEST_METHOD(AsyncTask_Demo)
 	{
 		class DemoTask :public AsyncTask
@@ -3123,10 +3174,26 @@ public:
 TEST_CLASS(Runnable_UnitTest)
 {
 public:
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	用例在同一testhost里串行跑，gMainLooper又是只允许注册一次的进程级裸指针，
+	任何用例起了主looper不收尾都会串到后面的用例上，所以每个用例结束统一回收。
+	*/
+	TEST_METHOD_CLEANUP(ReapMainLooper)
+	{
+		TestMainLooper::QuitAndReap();
+	}
+
 	TEST_METHOD(Runnable_Demo)
 	{
 		{
-			class MainLooper :public Looper
+			/*
+			XiongWanPing(qoder) 2026.12.17
+			DelayExitRunnable内部走Looper::GetMainLooper()->PostQuitMessage()(looper.h:34)，
+			所以这个looper必须真正注册成主looper，否则定时任务触发时解引用空指针直接C0000005，
+			用例崩在自己的执行线程上，还会连累同一个testhost里后续所有StartRun()用例。
+			*/
+			class MainLooper :public MainLooper_
 			{
 				void OnCreate()
 				{
@@ -3465,6 +3532,16 @@ public:
 TEST_CLASS(Timer_UnitTest)
 {
 public:
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	用例在同一testhost里串行跑，gMainLooper又是只允许注册一次的进程级裸指针，
+	任何用例起了主looper不收尾都会串到后面的用例上，所以每个用例结束统一回收。
+	*/
+	TEST_METHOD_CLEANUP(ReapMainLooper)
+	{
+		TestMainLooper::QuitAndReap();
+	}
+
 	//2018.07.27,为统一起见，不再支持在Handler构造函数中SetTimer和KillTimer
 	//必须在触发OnCreate之后才能调用
 	TEST_METHOD(Timer_SetTimerPerformance)
@@ -3883,6 +3960,16 @@ TEST_CLASS(STL)
 TEST_CLASS(_Udp)
 {
 public:
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	用例在同一testhost里串行跑，gMainLooper又是只允许注册一次的进程级裸指针，
+	任何用例起了主looper不收尾都会串到后面的用例上，所以每个用例结束统一回收。
+	*/
+	TEST_METHOD_CLEANUP(ReapMainLooper)
+	{
+		TestMainLooper::QuitAndReap();
+	}
+
 	TEST_METHOD(udpServer)
 	{
 		class MainLooper :public MainLooper_
