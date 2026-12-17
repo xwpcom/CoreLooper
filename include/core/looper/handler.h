@@ -279,15 +279,26 @@ public:
 	bool LOOPER_SAFE IsLooper()const;
 	virtual shared_ptr<Handler> LOOPER_SAFE FindObject(const string& url);
 	virtual shared_ptr<Handler> LOOPER_SAFE GetChild(LONG_PTR id);
-	virtual shared_ptr<Handler> mapChild(const string& token)
-	{
-		return nullptr;
-	}
-	
-	int LOOPER_SAFE RegisterShortcut(const string& name, weak_ptr<Handler> obj);
-	shared_ptr<Handler> LOOPER_SAFE Shortcut(const string& name);
 
-#define _Shortcut(obj,className,name) dynamic_pointer_cast<className>(obj->Shortcut(name))
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	M1:本对象在parent注册表(mChildren)里的键。构造时取号,进程内单调递增,永不复用,
+	所以它比对象地址更适合做身份标识(地址会被"析构后同地址重建"复用);诊断日志也用它。
+	*/
+	long LOOPER_SAFE GetRegistryToken()const;
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	删除mapChild:URL里"某对象[自定义键]"的解析改为回调该对象的FindObject
+	(FindObject本来就是"在本对象之下按相对url找"的语义,且已是virtual),
+	基类不再为少数子类单开一个虚接口。
+	*/
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	M2:删除RegisterShortcut/Shortcut/_Shortcut。维护代码中已无任何调用点
+	(唯一使用者是不再维护的projects.oem/libvideophone),而RegisterShortcut跨线程时
+	把发送方栈上的name和obj两个指针一起传出去,是内部同步send里风险最高的一处。
+	需要"按名字找一个对象"时用AddChild(child,"name") + FindObject/_Object即可。
+	*/
 
 	//可能阻塞很长时间,比如在looper中调用p2p api
 	virtual bool LOOPER_SAFE MaybeLongBlock()const;

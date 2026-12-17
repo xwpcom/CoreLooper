@@ -399,6 +399,155 @@ public:
 		Assert::IsTrue(looper->GetDropPostCount() > dropPostBefore);
 		Assert::IsTrue(looper->GetDropSendCount() > dropSendBefore);
 	}
+
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	M1:mChildren的键由handler地址换成构造时取号的单调token,这里锁定两点。
+	1)同一块内存被"析构后重建"复用时,两个对象的token必然不同。
+	  老实现下它们是同一个键,前一个对象迟到的BM_CHILD_DTOR会把后一个从parent表里删掉;
+	2)键变更后挂接/按名查找/GetChildren的地址键兼容层都照常工作。
+	*/
+	TEST_METHOD(childRegistryToken)
+	{
+		class NameHandler :public Handler
+		{
+		public:
+			NameHandler(const char* name)
+			{
+				SetObjectName(name);
+			}
+		};
+
+		long tokenA = 0;
+		{
+			auto a = make_shared<NameHandler>("A");
+			tokenA = a->GetRegistryToken();
+			Assert::IsTrue(tokenA > 0);
+		}
+
+		{
+			/* a已析构,紧接着的分配很可能落在同一块内存上,但token不会重复 */
+			auto b = make_shared<NameHandler>("B");
+			Assert::IsTrue(tokenA != b->GetRegistryToken());
+		}
+
+		class RootLooper :public MainLooper_
+		{
+		public:
+			bool mFoundBoth = false;
+			bool mChildCountOk = false;
+
+		protected:
+			void OnCreate()
+			{
+				__super::OnCreate();
+
+				shared_ptr<NameHandler> x = make_shared<NameHandler>("X");
+				shared_ptr<NameHandler> y = make_shared<NameHandler>("Y");
+				AddChild(x);
+				AddChild(y);
+
+				mFoundBoth = (nullptr != FindObject("X")) && (nullptr != FindObject("Y"));
+
+				/* GetChildren对外仍是地址键(22处调用方只读value),这里验证兼容层能给出活对象 */
+				std::unordered_map<long*, std::weak_ptr<Handler>> items;
+				GetChildren(items);
+				mChildCountOk = (2 == items.size());
+
+				PostQuitMessage();
+			}
+		};
+
+		auto looper = make_shared<RootLooper>();
+		looper->StartRun();
+
+		Assert::IsTrue(looper->mFoundBoth);
+		Assert::IsTrue(looper->mChildCountOk);
+	}
+
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	N1:Looper::Object原来在"当前线程没有可用looper"时静默返回nullptr(ASSERT被注释掉了),
+	app侧只表现为拿不到对象而查不出原因。现在仍然返回nullptr(语义不变),
+	但要确保非looper线程(比如MFC的UI线程)调用它不会崩、不会挂,只是拿不到。
+	*/
+	TEST_METHOD(objectLookupWithoutLooper)
+	{
+		/* 本用例跑在test host线程上,它不是looper线程,CurrentLooper()为空 */
+		Assert::IsTrue(nullptr == LooperImpl::CurrentLooper());
+		Assert::IsTrue(nullptr == LooperImpl::Object("Anything"));
+	}
+
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	URL里"Server[key]"这种段的解析从基类虚函数mapChild改成回调该子对象的FindObject,
+	同时BM_FIND_OBJECT也不再绕过virtual。本用例锁定三点:
+	1)覆写生效:命中自定义键时返回覆写给出的对象;
+	2)回落正常:覆写认不出的键,会退回基类按child名解析,整条URL找不到才返回空;
+	3)跨线程路径与同线程路径走的是同一个覆写点(BM_FIND_OBJECT→FindObject→FindObject_Impl)。
+	*/
+	TEST_METHOD(urlBracketViaFindObject)
+	{
+		class MappingServer :public Handler
+		{
+		public:
+			std::atomic<int> mOverrideCount = 0;
+			shared_ptr<Handler> mLeaf;
+
+		protected:
+			void OnCreate()
+			{
+				__super::OnCreate();
+
+				mLeaf = make_shared<Handler>();
+				mLeaf->SetObjectName("leaf");
+				AddChild(mLeaf);
+			}
+
+			shared_ptr<Handler> FindObject(const string& url)
+			{
+				++mOverrideCount;
+
+				/* 本类的自定义键:命中就返回自己的映射表里的child,否则交回基类 */
+				if ("k1" == url)
+				{
+					return mLeaf;
+				}
+
+				return __super::FindObject(url);
+			}
+		};
+
+		class WorkLooper :public Looper
+		{
+		public:
+			void OnCreate()
+			{
+				__super::OnCreate();
+			}
+		};
+
+		auto looper = make_shared<WorkLooper>();
+		looper->Start();
+
+		auto server = make_shared<MappingServer>();
+		/* AddChild是同步的:返回时BM_CREATE已跑完,mLeaf已就位 */
+		looper->AddChild(server, "Server");
+
+		/* 1)命中自定义键 */
+		auto hit = looper->FindObject("Server[k1]");
+		Assert::IsTrue(nullptr != hit);
+		Assert::IsTrue(hit == server->mLeaf);
+		Assert::IsTrue(server->mOverrideCount.load() > 0);
+
+		/* 2)覆写认不出→退回基类按名解析,整条URL无匹配则返回空 */
+		Assert::IsTrue(nullptr == looper->FindObject("Server[nosuchkey]"));
+
+		/* 3)不带方括号的常规URL不受影响 */
+		Assert::IsTrue(nullptr != looper->FindObject("Server"));
+
+		looper->PostQuitMessage();
+	}
 };
 
 }

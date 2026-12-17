@@ -50,11 +50,6 @@ struct tagFindObjectInfo
 	shared_ptr<Handler> mHandler;
 };
 
-struct tagGetShortcut
-{
-	shared_ptr<Handler> mHandler;
-};
-
 struct tagCancelRunnable
 {
 	shared_ptr<Handler>				mHandler;
@@ -114,7 +109,8 @@ Handler::~Handler()
 		auto parent = mInternalData->mParent;
 		if (parent)
 		{
-			parent->sendMessage(BM_CHILD_DTOR,(WPARAM)this);
+			/* M1:带token而不是this,parent侧不需要也不应该解引用本对象 */
+			parent->sendMessage(BM_CHILD_DTOR,(WPARAM)mInternalData->mRegistryToken);
 		}
 	}
 }
@@ -316,14 +312,9 @@ LRESULT Handler::OnMessage(UINT msg, WPARAM wp, LPARAM lp)
 	//*/
 	case BM_CHILD_DTOR:
 	{
-		long* item = (long*)wp;
-		auto& items = mInternalData->mChildren;
-		auto it = items.find(item);
-		if (it != items.end())
-		{
-			items.erase(it);
-		}
-
+		/* M1:wp是child的注册token而不是对象地址,消息里不再携带任何指针 */
+		long token = (long)wp;
+		mInternalData->RemoveChildWeakRef_Impl(token);
 		return 0;
 	}
 	case BM_DUMP:
@@ -346,7 +337,14 @@ LRESULT Handler::OnMessage(UINT msg, WPARAM wp, LPARAM lp)
 	{
 		tagFindObjectInfo &info = *(tagFindObjectInfo*)wp;
 		string& url = *(string*)lp;
-		info.mHandler = mInternalData->FindObject_Impl(url);
+		/*
+		XiongWanPing(qoder) 2026.12.17
+		原来这里直接调FindObject_Impl,绕过了virtual FindObject:子类即使覆写了FindObject,
+		跨线程查找时也会静默失效(本线程路径生效、跨线程路径不生效,行为不一致)。
+		现在走FindObject:此刻就在本对象线程上,FindObject内部会判定IsMyselfThread再调FindObject_Impl,
+		不会递归;覆写点则只此一处,不会再出现两条不一致的解析入口。
+		*/
+		info.mHandler = FindObject(url);
 		return 0;
 	}
 	case BM_GET_CHILD:
@@ -355,19 +353,6 @@ LRESULT Handler::OnMessage(UINT msg, WPARAM wp, LPARAM lp)
 		LONG_PTR id = (LONG_PTR)lp;
 		info.mHandler = mInternalData->GetChild_Impl(id);
 		return 0;
-	}
-	case BM_GET_SHORTCUT:
-	{
-		tagGetShortcut &info = *(tagGetShortcut*)wp;
-		const string& url = *(string*)lp;
-		info.mHandler = mInternalData->Shortcut_Impl(url);
-		return 0;
-	}
-	case BM_REGISTER_SHORTCUT:
-	{
-		auto name = (string*)wp;
-		auto obj = (weak_ptr<Handler>*)lp;
-		return mInternalData->RegisterShortcut_Impl(*name, *obj);
 	}
 	
 	case BM_PRE_EXECUTE:
@@ -390,8 +375,9 @@ LRESULT Handler::OnMessage(UINT msg, WPARAM wp, LPARAM lp)
 	}
 	case BM_REMOVE_CHILD_WEAKREF:
 	{
-		Handler *handler = (Handler *)wp;
-		mInternalData->RemoveChildWeakRef_Impl(handler);
+		/* M1:wp是token,发送方是正在析构的child,这里绝不能再解引用它 */
+		long token = (long)wp;
+		mInternalData->RemoveChildWeakRef_Impl(token);
 		return 0;
 	}
 	case BM_POST_RUNNABLE:
@@ -553,28 +539,47 @@ void Handler::OnDestroy()
 
 	MarkDestroyed();
 
-	for (auto iter = mInternalData->mChildren.begin(); iter != mInternalData->mChildren.end();)
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	M4同类问题(实施中发现):原来这里边迭代mChildren边调用child->sendMessage(BM_DESTROY),
+	而child的最后一个引用可能就是下面这个局部shared_ptr——它一析构就会走
+	RemoveChildWeakRef回到本容器erase,迭代器当场失效,属于已存在的UB。
+	这里只把"键"抄出来迭代,不额外持有强引用:
+	实测过把shared_ptr收集到vector里(迭代完再统一释放)会改变对象的生命周期——
+	child(尤其是子looper)的最后一个引用会改到parent线程的OnDestroy末尾才掉,
+	于是子looper在自己的线程之外被析构,后续用例直接c0000005。
+	保持"每次循环结束即释放"和原实现完全一致,只消掉迭代器失效问题。
+	*/
+	std::vector<long> tokens;
+	for (auto& iter : mInternalData->mChildren)
 	{
-		auto child = iter->second.lock();
-		if (child)
-		{
-			if (child->IsLooper())
-			{
-				auto looper = dynamic_pointer_cast<Looper>(child);
-				looper->PostQuitMessage();
-			}
-			else
-			{
-				child->sendMessage(BM_DESTROY);//这里不能使用postMessage,原因:不能保证在处理post message时的child有效性
-			}
+		tokens.push_back(iter.first);
+	}
 
-			++iter;
+	for (auto token:tokens)
+	{
+		auto iter = mInternalData->mChildren.find(token);
+		if (iter == mInternalData->mChildren.end())
+		{
+			//上面的通知过程可能已经把它摘掉(允许重入),跳过即可
+			continue;
+		}
+
+		auto child = iter->second.lock();
+		if (!child)
+		{
+			mInternalData->mChildren.erase(iter);
+			continue;
+		}
+
+		if (child->IsLooper())
+		{
+			auto looper = dynamic_pointer_cast<Looper>(child);
+			looper->PostQuitMessage();
 		}
 		else
 		{
-			auto iterSave = iter;
-			++iter;
-			mInternalData->mChildren.erase(iterSave);
+			child->sendMessage(BM_DESTROY);//这里不能使用postMessage,原因:不能保证在处理post message时的child有效性
 		}
 	}
 
@@ -729,29 +734,6 @@ shared_ptr<Handler> Handler::GetChild(LONG_PTR id)
 	sendMessage(BM_GET_CHILD, (WPARAM)&info, (LPARAM)id);
 	return info.mHandler;
 }
-
-int Handler::RegisterShortcut(const string& name, weak_ptr<Handler> obj)
-{
-	if (!IsCreated())
-	{
-		return -1;
-	}
-
-	return (int)sendMessage(BM_REGISTER_SHORTCUT, (WPARAM)&name,(LPARAM)&obj);
-}
-
-std::shared_ptr<Handler> Handler::Shortcut(const string& name)
-{
-	if (IsMyselfThread())
-	{
-		return mInternalData->Shortcut_Impl(name);
-	}
-
-	tagGetShortcut info;
-	sendMessage(BM_GET_SHORTCUT, (WPARAM)&info, (LPARAM)&name);
-	return info.mHandler;
-}
-
 
 //规定url中多层采用/分隔
 shared_ptr<Handler> Handler::FindObject(const string& url)
@@ -931,9 +913,28 @@ void Handler::MarkDestroyed()
 	mInternalData->mDestroy = true;
 }
 
+//M1:mChildren的键,构造时取号,进程内单调递增且永不复用
+long Handler::GetRegistryToken()const
+{
+	return mInternalData->mRegistryToken;
+}
+
 void Handler::GetChildren(std::unordered_map<long*, weak_ptr<Handler>>& items)
 {
-	items=mInternalData->mChildren;
+	/*
+	M1:内部键已换成token,这里按调用方原有的签名重建地址键。
+	已失效的weak_ptr不再输出(调用方拿到也只能lock失败,且现网调用点只读value,
+	例证 projects/libmaster/src/websocket/iotwsmanager.cpp:17-42)。
+	*/
+	items.clear();
+	for (auto& iter : mInternalData->mChildren)
+	{
+		auto child = iter.second.lock();
+		if (child)
+		{
+			items[(long*)child.get()] = iter.second;
+		}
+	}
 }
 
 UINT Handler::BindMessage_(PFN_OnMessage entry)
@@ -1132,9 +1133,28 @@ void Handler::DumpProcData(string& xmlAck, DWORD flags)
 
 		{
 			string xmlChild;
-			auto& items = mInternalData->mChildren;
-			for (auto iter = items.begin(); iter != items.end(); ++iter)
+			/*
+			XiongWanPing(qoder) 2026.12.17
+			M4同类问题:这里是"边迭代容器边sendMessage",等待应答期间会重入派发,
+			其它handler的清理流程可能在本容器里erase,迭代器当场失效。
+			所以只把"键"抄出来迭代;不要改成收集shared_ptr副本,那会把child的
+			最后一个引用压到本函数末尾才释放,子looper会在非自己的线程上析构。
+			*/
+			std::vector<long> tokens;
+			auto& mapChild = mInternalData->mChildren;
+			for (auto& iter : mapChild)
 			{
+				tokens.push_back(iter.first);
+			}
+
+			for (auto token:tokens)
+			{
+				auto iter = mapChild.find(token);
+				if (iter == mapChild.end())
+				{
+					continue;
+				}
+
 				auto item = iter->second.lock();
 				if (item && !item->MaybeLongBlock())
 				{

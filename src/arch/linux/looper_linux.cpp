@@ -168,6 +168,7 @@ public:
 		auto looper = make_shared<Looper_Linux >();
 		looper->mThreadId = ShellTool::GetCurrentThreadId();
 		looper->mLooperInternalData->mAttachThread = true;
+		looper->mLooperInternalData->mIsStackLooper = true;
 
 #ifdef __APPLE__
 		looper->mLooperHandle = (HANDLE)kqueue();
@@ -234,6 +235,7 @@ void Looper_Linux::_StackLooperSendMessage(tagLoopMessageInternal& loopMsg)
 	SetCurrentLooper(looper.get());
 	looper->mThreadId = ShellTool::GetCurrentThreadId();
 	looper->mLooperInternalData->mAttachThread = true;
+	looper->mLooperInternalData->mIsStackLooper = true;
 #ifdef __APPLE__
 	looper->mLooperHandle = (HANDLE)kqueue();
 #else	

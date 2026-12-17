@@ -55,20 +55,13 @@ protected:
 	bool	mWaitAck=false;
 };
 
-struct tagSetKillTimerInfo
-{
-	tagSetKillTimerInfo()
-	{
-		handler = NULL;
-		timerId = 0;
-		interval = 0;
-	}
-
-	std::shared_ptr<Handler>handler;
-	UINT timerId;
-	UINT interval;
-	std::shared_ptr<tagTimerExtraInfo> extraInfo;
-};
+/*
+XiongWanPing(qoder) 2026.12.17
+M3:删除tagSetKillTimerInfo。它是"跨线程SetTimer/KillTimer走消息通道"这个想法留下的结构体,
+但对应的BM_SET_TIMER/BM_KILL_TIMER消息和派发分支从未实现,全仓除自身构造函数外零引用。
+跨线程定时器的现状仍是LooperImpl里直接拒绝并计数(mCrossThreadTimerRejectCount),
+要做那条异步通道时再重新设计,不要留一半。
+*/
 
 struct tagDelayedMessageInfo
 {

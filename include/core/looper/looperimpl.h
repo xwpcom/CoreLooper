@@ -2,10 +2,6 @@
 #include "core/looper/loop.h"
 #include "core/looper/looperimpl.inl"
 
-#ifdef _DEBUG
-//#define _CONFIG_CALC_EVER_MAX_SIZE
-#endif
-
 namespace Bear {
 namespace Core{
 class Looper;

@@ -25,6 +25,14 @@ struct tagLooperInternalData
 
 	/*
 	XiongWanPing(qoder) 2026.12.17
+	标记"这是TLS池里借出来的stack looper"。它只在StackLooperSendMessage期间挂到当前线程上,
+	没有消息泵、对象树永远是空的,所以不能当作FindObject/_Object的查询根(见LooperImpl::Object)。
+	mAttachThread不能用来判断:StartRun()的线程临时looper同样是true。
+	*/
+	std::atomic<bool>	mIsStackLooper = false;
+
+	/*
+	XiongWanPing(qoder) 2026.12.17
 	sendMessage等待应答期间,限制本looper在getMessage里最长睡多少毫秒(0=不限制)。
 	没有这个上限时,looper没有待办定时器就会一直睡在IOCP/epoll上,
 	应答永远不来就永远醒不过来,超时判断根本没机会执行。
@@ -47,12 +55,6 @@ struct tagLooperInternalData
 	std::atomic<ULONGLONG>	mCrossThreadTimerRejectCount = 0;//跨线程SetTimer/KillTimer被拒绝的次数
 	std::atomic<ULONGLONG>	mCrossThreadCancelRejectCount = 0;//跨线程CancelRunnableInQueue被拒绝的次数
 	std::atomic<ULONGLONG>	mTickDropLog = 0;//丢弃日志的限频基准
-
-#ifdef _CONFIG_CALC_EVER_MAX_SIZE
-	//统计曾经出现过的最大消息数，可用来评估系统性能
-	long mCurrentMessages;
-	long mEverMaxMessages;
-#endif
 
 	std::vector<std::shared_ptr<Event>>	mExitEvents;
 	std::weak_ptr<Looper>		mOwnerLooper;

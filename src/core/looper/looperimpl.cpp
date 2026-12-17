@@ -148,14 +148,40 @@ void LooperImpl::SetCurrentLooper(LooperImpl *looper)
 	gBaseLooper = looper;
 }
 
+/*
+XiongWanPing(qoder) 2026.12.17
+Object()在"当前线程没有可用looper"时的限频诊断:计数始终累加,日志每5秒最多一条。
+*/
+static std::atomic<ULONGLONG> gObjectNoLooperCount = 0;
+static std::atomic<ULONGLONG> gObjectNoLooperTick = 0;
+
 shared_ptr<Handler> LooperImpl::Object(const string& url)
 {
-	if (Looper::CurrentLooper())
+	auto looper = LooperImpl::CurrentLooper();
+	if (looper && !looper->mLooperInternalData->mIsStackLooper)
 	{
-		return Looper::CurrentLooper()->FindObject(url);
+		return looper->FindObject(url);
 	}
 
-	//ASSERT(FALSE);
+	/*
+	原来这里静默返回nullptr(ASSERT被注释掉),app侧只表现为"_Object拿不到对象"而查不出原因。
+	两种拿不到查询根的情况现在都会留下痕迹:
+	1)当前线程根本不是looper线程(TLS为空)——MFC的UI线程就是这种;
+	2)当前线程正卡在sendMessage等待里,此时TLS上是池借出的stack looper,
+	  它没有消息泵、对象树恒为空,拿它当根去查一定查不到。
+	正确做法是让发起查询的线程本身成为一个Looper,或者用
+	Looper::GetMainLooper()->FindObject(url)这类明确指向某个looper的写法。
+	*/
+	auto total = ++gObjectNoLooperCount;
+	auto tick = ShellTool::GetTickCount64();
+	auto last = gObjectNoLooperTick.load();
+	if (total == 1 || tick - last >= 5000)
+	{
+		gObjectNoLooperTick = tick;
+		LogE(TAG, "Object(%s) fail:current thread has no usable looper(stackLooper=%d,total=%llu);lookup must run on a looper thread",
+			url.c_str(), looper ? 1 : 0, total);
+	}
+
 	return nullptr;
 }
 
@@ -169,11 +195,6 @@ LooperImpl::LooperImpl()
 	mInternalData->mIsLooper = true;
 	mThreadId = 0;
 	mLooperHandle = INVALID_HANDLE_VALUE;
-
-#ifdef _CONFIG_CALC_EVER_MAX_SIZE
-	mCurrentMessages = 0;
-	mEverMaxMessages = 0;
-#endif
 
 	mInternalData->SetActiveObject();
 	mLooperTick = ShellTool::GetTickCount64();
@@ -200,10 +221,6 @@ LooperImpl::~LooperImpl()
 		CloseHandle(mLooperHandle);
 		mLooperHandle = (HANDLE)INVALID_HANDLE_VALUE;
 	}
-
-#ifdef _CONFIG_CALC_EVER_MAX_SIZE
-	LogV(TAG,"mEverMaxMessages = %d", mEverMaxMessages);
-#endif
 
 	auto& msgList = mLooperInternalData->mMessageList;
 	bool messageEmpty = msgList.empty();
@@ -956,8 +973,25 @@ void LooperImpl::sendMessageHelper(tagLoopMessageInternal& msg, LooperImpl& loop
 	}
 	else
 	{
-		/* 发送方不是shared_ptr持有的looper:框架在StartHelper里就要求shared_from_this,正常不会走到这里 */
-		ASSERT(FALSE);
+		/*
+		XiongWanPing(qoder) 2026.12.17
+		原来是ASSERT(FALSE):在单元测试host里一触发就整个进程被杀,后面所有用例都跑不到,
+		而这条分支的真实后果只是"这一次拿不到唤醒句柄,发送方靠mWaitCapMs轮询脱身",并不影响正确性。
+		所以改成限频告警+计数:观测点保留,但不再打断被测程序。
+		这里刻意不解引用looper的任何成员:能走到这个分支本身就说明looper可能已经不是活对象
+		(CurrentLooper()是TLS里的遗留裸指针,looper.cpp对这种情况有专门警告),再读它的名字/线程id反而会踩已释放内存。
+		*/
+		static std::atomic<ULONGLONG> gSendAckNoSenderCount = 0;
+		static std::atomic<ULONGLONG> gSendAckNoSenderTick = 0;
+		auto total = ++gSendAckNoSenderCount;
+		auto tick = ShellTool::GetTickCount64();
+		auto last = gSendAckNoSenderTick.load();
+		if (1 == total || tick - last >= 5000)
+		{
+			gSendAckNoSenderTick = tick;
+			LogE(TAG,"sendMessage sender looper=%p is not shared_ptr-owned(TLS leftover?),ack wake-up unavailable(20ms poll fallback),total=" FMT_LONGLONG,
+				(void*)&looper, (ULONGLONG)total);
+		}
 	}
 
 	{

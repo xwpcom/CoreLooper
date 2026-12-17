@@ -121,6 +121,7 @@ public:
 		auto looper = make_shared<Looper_Windows >();
 		looper->mThreadId = ShellTool::GetCurrentThreadId();
 		looper->mLooperInternalData->mAttachThread = true;
+		looper->mLooperInternalData->mIsStackLooper = true;
 		looper->mLooperHandle = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, NULL, 0);
 
 		return looper;
@@ -179,6 +180,7 @@ void Looper_Windows::_StackLooperSendMessage(tagLoopMessageInternal& loopMsg)
 	SetCurrentLooper(looper.get());
 	looper->mThreadId = ShellTool::GetCurrentThreadId();
 	looper->mLooperInternalData->mAttachThread = true;
+	looper->mLooperInternalData->mIsStackLooper = true;
 	looper->mLooperHandle = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, NULL, 0);
 	sendMessageHelper(loopMsg, *looper.get());
 	SetCurrentLooper(nullptr);

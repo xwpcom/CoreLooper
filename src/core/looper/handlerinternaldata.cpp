@@ -28,11 +28,19 @@ static CriticalSection gInternalDataCS;
 //Get/SetObjectName,保证跨looper访问mObjectName的安全
 //AddChild/GetObjectName/SetObjectName都不会被非常频繁的调用，所以不太可能是瓶颈
 
+/*
+XiongWanPing(qoder) 2026.12.17
+M1:child注册表(mChildren)的键取号器。用进程内单调递增的token代替handler地址,
+这样child销毁与重建即使落在同一块内存上,也不会互相误删。
+*/
+static std::atomic<long> gRegistryTokenSeq(0);
+
 tagHandlerInternalData::tagHandlerInternalData(Handler* handler)
 {
 	//要等到Create()时才和looper绑定
 
 	mHandler = handler;
+	mRegistryToken = ++gRegistryTokenSeq;//M1:0留给"未分配",所以取号从1开始
 	mPassive = true;
 	mCreated = false;
 	mOnCreateCalled = false;
@@ -64,7 +72,8 @@ tagHandlerInternalData::~tagHandlerInternalData()
 
 	if (mParent)
 	{
-		mParent->mInternalData->RemoveChildWeakRef(mHandler);
+		//M1:传token而不是mHandler,此处~Handler往往已经跑过,mHandler可能为null
+		mParent->mInternalData->RemoveChildWeakRef(mRegistryToken);
 	}
 }
 
@@ -190,12 +199,6 @@ int tagHandlerInternalData::AddChildHelper(weak_ptr<Handler> wpChild, string nam
 		return -1;
 	}
 
-//#define _CONFIG_TEST_CONTEST	//测试竞争
-
-#ifdef _CONFIG_TEST_CONTEST
-	srand((int)ShellTool::GetTickCount64());
-#endif
-
 	bool callCreate = false;
 	bool callDestroy = false;
 
@@ -239,11 +242,11 @@ int tagHandlerInternalData::AddChildHelper(weak_ptr<Handler> wpChild, string nam
 			child->SetObjectName(name);
 		}
 
-		auto iter = mChildren.find((long*)child.get());
+		auto iter = mChildren.find(child->mInternalData->mRegistryToken);
 		if (iter != mChildren.end())
 		{
-			//object析构后可能在同一内存重新创建此object,所以可能运行到此
-			//不影响使用
+			//改用token做键之后,只有"同一个child被重复AddChild"才会走到这里;
+			//原来的地址键会把"析构后同地址重建"也误判成重复,现已不可能
 			//ASSERT(FALSE);
 			//return -1;
 		}
@@ -280,7 +283,7 @@ int tagHandlerInternalData::AddChildHelper(weak_ptr<Handler> wpChild, string nam
 		}
 
 		child->mInternalData->mParent = mHandler->shared_from_this();
-		mChildren[(long*)child.get()] = wpChild;
+		mChildren[child->mInternalData->mRegistryToken] = wpChild;
 
 		if (child->mInternalData->mPassive)
 		{
@@ -315,40 +318,6 @@ int tagHandlerInternalData::AddChildHelper(weak_ptr<Handler> wpChild, string nam
 	}
 
 	return ret;
-}
-
-int tagHandlerInternalData::RegisterShortcut_Impl(const string& name, weak_ptr<Handler>obj)
-{
-	if (!mShortcuts)
-	{
-		mShortcuts = make_shared<unordered_map<string, weak_ptr<Handler>>>();
-	}
-
-	auto handler = obj.lock();
-	if (handler)
-	{
-		(*mShortcuts)[name] = obj;
-	}
-	else
-	{
-		mShortcuts->erase(name);
-	}
-
-	return 0;
-}
-
-shared_ptr<Handler> tagHandlerInternalData::Shortcut_Impl(const std::string& name)
-{
-	if (mShortcuts)
-	{
-		auto iter = mShortcuts->find(name);
-		if (iter != mShortcuts->end())
-		{
-			return iter->second.lock();
-		}
-	}
-
-	return nullptr;
 }
 
 shared_ptr<Handler> tagHandlerInternalData::FindObject_Impl(const string& url)
@@ -406,7 +375,7 @@ shared_ptr<Handler> tagHandlerInternalData::FindObject_Impl(const string& url)
 			if (pos2 != string::npos)
 			{
 				auto name = item.substr(0, pos1);
-				auto token = item.substr(pos1+1, pos2 - pos1-1);
+				auto key = item.substr(pos1+1, pos2 - pos1-1);
 				
 				auto root=obj->GetChild(name, nullptr);
 				if (!root)
@@ -415,7 +384,14 @@ shared_ptr<Handler> tagHandlerInternalData::FindObject_Impl(const string& url)
 					return nullptr;
 				}
 
-				auto child = root->mapChild(token);
+				/*
+				XiongWanPing(qoder) 2026.12.17
+				原来这里调root->mapChild(key):基类为"极少数子类要自定义键→child的解析"专门开了个虚函数,
+				而"在某对象之下按一段url继续找"本来就是FindObject的语义,不必再开第二个口子。
+				所以改成root->FindObject(key),基类删掉mapChild,自定义解析由子类覆写FindObject完成。
+				注意方括号里的键的语义由子类决定(IotServer用的是设备uid,不是设备token)。
+				*/
+				auto child = root->FindObject(key);
 				if (!child)
 				{
 					LogV(TAG, "no find [%s]", item.c_str());
@@ -472,28 +448,34 @@ long tagHandlerInternalData::GetChildCount()const
 	return (long)mChildren.size();
 }
 
-void tagHandlerInternalData::RemoveChildWeakRef(Handler *handler)
+void tagHandlerInternalData::RemoveChildWeakRef(long token)
 {
-	if (mHandler->IsMyselfThread())
-	{
-		RemoveChildWeakRef_Impl(handler);
-	}
-	else
-	{
-		mHandler->sendMessage(BM_REMOVE_CHILD_WEAKREF, (WPARAM)handler);
-	}
-}
-
-void tagHandlerInternalData::RemoveChildWeakRef_Impl(Handler *handler)
-{
-	ASSERT(mHandler->IsMyselfThread());
-
-	if (!handler)
+	if (!token)
 	{
 		return;
 	}
 
-	auto iter = mChildren.find((long*)handler);
+	if (mHandler->IsMyselfThread())
+	{
+		RemoveChildWeakRef_Impl(token);
+	}
+	else
+	{
+		/* M1:跨线程只传token,不再把正在析构的对象指针投进别人的队列 */
+		mHandler->sendMessage(BM_REMOVE_CHILD_WEAKREF, (WPARAM)token);
+	}
+}
+
+void tagHandlerInternalData::RemoveChildWeakRef_Impl(long token)
+{
+	ASSERT(mHandler->IsMyselfThread());
+
+	if (!token)
+	{
+		return;
+	}
+
+	auto iter = mChildren.find(token);
 	if (iter != mChildren.end())
 	{
 		mChildren.erase(iter);
@@ -502,7 +484,12 @@ void tagHandlerInternalData::RemoveChildWeakRef_Impl(Handler *handler)
 	}
 	else
 	{
-		ASSERT(FALSE);
+		/*
+		XiongWanPing(qoder) 2026.12.17
+		找不到是正常情况:child销毁时~Handler的BM_CHILD_DTOR和~tagHandlerInternalData的
+		本接口是两条并行的清理路径,谁先到都行。原来这里ASSERT(FALSE)没触发,
+		是因为~Handler先把mHandler置空,本接口拿到的是null而提前返回。
+		*/
 	}
 }
 
@@ -633,35 +620,46 @@ void tagHandlerInternalData::Dump(int level, bool includingChild)
 
 	if (includingChild && mChildren.size()>0)
 	{
-		LogV(TAG,"%s%s#begin", indent.c_str(), mHandler->GetObjectName().c_str());
+		/*
+		XiongWanPing(qoder) 2026.12.17
+		M4:循环体里会postMessage(BM_DUMP)并递归调用其它handler的Dump(),而框架允许重入,
+		期间本容器完全可能被增删(unordered_map重排会使iter失效),所以先抄出"键"再逐个处理。
+		这里刻意不收集shared_ptr副本:那会把child的最后一个引用压到本层递归结束才释放,
+		子looper会在非自己的线程上析构(实测c0000005),保持每次迭代结束即释放的原语义。
+		*/
+		std::vector<long> tokens;
+		for (auto& iter : mChildren)
 		{
-			for (auto iter = mChildren.begin(); iter != mChildren.end();)
-			{
-				auto child = iter->second.lock();
-				if (child)
-				{
-					if (child->IsLooper())
-					{
-						if (!child->MaybeLongBlock())
-						{
-							auto looper = dynamic_pointer_cast<Looper>(child);
-							//LogV(TAG,"this=0x%08x,looper=0x%08x(%s)", this,looper.get(),looper->mObjectName.c_str());
-							looper->postMessage(BM_DUMP, (WPARAM)(long)(level + 1),(LPARAM)includingChild);//这里用sendMessage可能导致死锁,见2016.12.13文档//
-						}
-					}
-					else
-					{
-						child->mInternalData->Dump(level + 1);
-					}
+			tokens.push_back(iter.first);
+		}
 
-					++iter;
-				}
-				else
+		LogV(TAG,"%s%s#begin", indent.c_str(), mHandler->GetObjectName().c_str());
+		for (auto token:tokens)
+		{
+			auto iter = mChildren.find(token);
+			if (iter == mChildren.end())
+			{
+				continue;
+			}
+
+			auto child = iter->second.lock();
+			if (!child)
+			{
+				mChildren.erase(iter);
+				continue;
+			}
+
+			if (child->IsLooper())
+			{
+				if (!child->MaybeLongBlock())
 				{
-					auto iterSave = iter;
-					++iter;
-					mChildren.erase(iterSave);
+					auto looper = dynamic_pointer_cast<Looper>(child);
+					looper->postMessage(BM_DUMP, (WPARAM)(long)(level + 1),(LPARAM)includingChild);
 				}
+			}
+			else
+			{
+				child->mInternalData->Dump(level + 1);
 			}
 		}
 		LogV(TAG,"%s%s#end", indent.c_str(), mHandler->GetObjectName().c_str());
@@ -681,7 +679,7 @@ void tagHandlerInternalData::Dump(int level, bool includingChild)
 			}
 		}
 
-		LogV(TAG,"%s%s,this=0x%08x,url=[%s]%s", indent.c_str(), mHandler->GetObjectName().c_str(), this, mHandler->GetUrl().c_str(), extraInfo.c_str());
+		LogV(TAG,"%s%s,this=0x%08x,token=%ld,url=[%s]%s", indent.c_str(), mHandler->GetObjectName().c_str(), this, mRegistryToken, mHandler->GetUrl().c_str(), extraInfo.c_str());
 	}
 	//#endif
 }
@@ -796,13 +794,6 @@ void tagHandlerInternalData::SetRationalHandlerUpperLimit(int count)
 	gRationalHandlerUpperLimit = count;
 }
 #endif
-
-void tagHandlerInternalData::TestContestSleep()
-{
-#ifdef _CONFIG_TEST_CONTEST
-	ShellTool::Sleep(rand() % 100);//故意测试竞争
-#endif
-}
 
 //gc时如果没能成功析构Handler,可能多次调用本接口
 //可用来检测不能及时析构的Handler
