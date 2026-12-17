@@ -63,6 +63,36 @@ public:
 		return mThreadId == ShellTool::GetCurrentThreadId();
 	}
 
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	sendMessage同步等待应答的时间上限,单位ms,默认0表示无限等待(即改动之前的原始行为)。
+	超时后放弃等待并返回默认ack(0),同时累加GetSendAckTimeoutCount();
+	消息此时可能仍留在对端队列中,稍后仍会被派发,所以只用于兜住死等,不保证副作用不发生。
+	默认不开启的原因:AddChild/FindObject/~Handler/postRunnable这些内部调用把发送方栈上的地址
+	或this作为wparam/lparam传出去,超时放弃后发送方栈帧析构,对端再读就是野指针。
+	只有确认某条消息的wp/lp不携带发送方拥有的指针时,才针对该场景开启。
+	*/
+	static void SetSendAckTimeoutMs(UINT ms);
+	static UINT GetSendAckTimeoutMs();
+	ULONGLONG GetSendAckTimeoutCount()const;
+	/* 超时也可能发生在线程临时的stack looper上,那份计数随它回收而消失,所以留一个全局累计值 */
+	static ULONGLONG GetGlobalSendAckTimeoutCount();
+
+	/*
+	等待应答超过2秒的次数(不管有没有开启超时),用来定位"目标handler把自己阻塞住了"。
+	串口等阻塞api在OnMessage里同步调用时,发送方就是被这里卡住的,先计数再决定改不改调用方式。
+	*/
+	ULONGLONG GetSendAckSlowCount()const;
+	static ULONGLONG GetGlobalSendAckSlowCount();
+
+	/*
+	本looper的消息通道诊断计数,用于定位"消息被静默丢弃"和"跨线程误用定时器接口"。
+	*/
+	ULONGLONG GetDropPostCount()const;
+	ULONGLONG GetDropSendCount()const;
+	ULONGLONG GetCrossThreadTimerRejectCount()const;
+	ULONGLONG GetCrossThreadCancelRejectCount()const;
+
 	void LOOPER_SAFE Create(std::shared_ptr<Handler> parent=nullptr);
 	virtual void LOOPER_SAFE Destroy();
 	virtual int  LOOPER_SAFE PostQuitMessage(long exitCode = 0);

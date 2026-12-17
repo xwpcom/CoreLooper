@@ -255,6 +255,13 @@ public:
 		auto ret=PostDisposeHelper((WPARAM)info.get());
 		if (ret)
 		{
+			/*
+			XiongWanPing(qoder) 2026.12.17
+			延迟销毁没排上(looper已停或handler未Create),原来只是放弃自引用,
+			对象在此处立刻析构,而当前调用栈里可能还有裸指针指向它(R-40)。
+			现在把所有权还给调用方的sp,由调用方的作用域决定何时销毁,既不泄漏也不会提前析构。
+			*/
+			info->mSmartPtr.swap(sp);
 			info->mSelfRef = nullptr;
 		}
 	}

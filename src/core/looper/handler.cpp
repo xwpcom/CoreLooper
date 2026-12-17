@@ -127,13 +127,19 @@ LRESULT Handler::sendMessage(UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 
-	if (!mInternalData->mLooper)
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	mLooper可能被别的线程改写(跨looper AddChild),裸读shared_ptr是数据竞争;
+	取一份本地副本再调用,副本同时保证调用期间looper对象有效(R-13)。
+	*/
+	auto looper = mInternalData->GetLooper();
+	if (!looper)
 	{
 		LogW(TAG,"mInternalData->mLooper is null,msg=%d,name=%s", msg,GetObjectName().c_str());
 		return 0;
 	}
 
-	return mInternalData->mLooper->sendMessage(shared_from_this(),msg,wp,lp);
+	return looper->sendMessage(shared_from_this(),msg,wp,lp);
 }
 
 LRESULT Handler::sendMessage(shared_ptr<Message> obj)
@@ -218,19 +224,26 @@ LRESULT Handler::sendRunnable(shared_ptr<Runnable> obj)
 
 LRESULT Handler::postMessage(UINT msg, WPARAM wp, LPARAM lp)
 {
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	返回值约定与Looper::postMessage一致:0=已入队,非0=未入队。
+	handler还没Create或还没绑定looper时消息必然不会派发,原来返回0,
+	调用方(如PostDispose)按"已入队"放手自己持有的引用,于是对象静默消失或泄漏(R-10/R-40)。
+	*/
 	if (!mInternalData->mCreated)
 	{
-		LogW(TAG, "fail sendMessage,need call Create()");
-		return 0;
+		LogW(TAG, "fail postMessage,need call Create(),msg=%d,name=%s", msg, GetObjectName().c_str());
+		return -3;
 	}
 
-	if (!mInternalData->mLooper)
+	auto looper = mInternalData->GetLooper();//见Handler::sendMessage,跨线程读取要拿副本(R-13)
+	if (!looper)
 	{
 		LogW(TAG, "mInternalData->mLooper is null");
-		return 0;
+		return -4;
 	}
 
-	return mInternalData->mLooper->postMessage(shared_from_this(), msg, wp, lp);
+	return looper->postMessage(shared_from_this(), msg, wp, lp);
 }
 
 //由所属looper调用
@@ -514,8 +527,15 @@ int Handler::PostDisposeHelper(WPARAM wp)
 {
 	if (IsCreated())
 	{
-		mInternalData->mLooper->postMessage(BM_POST_DISPOSE, (WPARAM)wp);
-		return 0;
+		auto looper = mInternalData->GetLooper();//跨线程读取要拿副本(R-13)
+		if (!looper)
+		{
+			LogW(TAG,"fail %s due to looper is null", __func__);
+			return -2;
+		}
+
+		/* 把真实的入队结果透传给PostDispose,失败时调用方还能把所有权拿回去(R-10/R-40) */
+		return (int)looper->postMessage(BM_POST_DISPOSE, (WPARAM)wp);
 	}
 	else
 	{
@@ -570,7 +590,15 @@ void Handler::OnDestroy()
 			PostDispose(mInternalData->mSelfRef);
 		}
 
-		mInternalData->mLooper->sendMessage(BM_HANDLER_DESTROY, (WPARAM)this);
+		/* 原来直接解引用mLooper,handler尚未绑定looper时这里就是空指针崩溃(R-13) */
+		auto looper = mInternalData->GetLooper();
+		if (!looper)
+		{
+			LogW(TAG,"fail Destroy due to looper is null,name=%s", GetObjectName().c_str());
+			return;
+		}
+
+		looper->sendMessage(BM_HANDLER_DESTROY, (WPARAM)this);
 
 	}
 }
@@ -889,9 +917,10 @@ bool Handler::IsLooper()const
 
 LPVOID Handler::GetLooperHandle()
 {
-	if (IsCreated() && mInternalData->mLooper)
+	auto looper = mInternalData->GetLooper();//跨线程读取要拿副本(R-13)
+	if (IsCreated() && looper)
 	{
-		return mInternalData->mLooper->GetLooperHandle();
+		return looper->GetLooperHandle();
 	}
 
 	return nullptr;

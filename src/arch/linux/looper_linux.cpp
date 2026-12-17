@@ -335,6 +335,17 @@ int Looper_Linux::getMessage(tagLoopMessageInternal& msg)
 			cmsDelayNext = minMS;
 		}
 
+		/*
+		XiongWanPing(qoder) 2026.12.17
+		sendMessage等应答时,发送方会先把本looper的最长睡眠时间设成有限值,
+		否则没有待办定时器时会一直睡在epoll/kqueue上,应答不来了也醒不过来,超时逻辑执行不到(R-11)。
+		*/
+		const DWORD waitCap = (DWORD)mLooperInternalData->mWaitCapMs;
+		if (waitCap > 0 && cmsDelayNext > waitCap)
+		{
+			cmsDelayNext = waitCap;
+		}
+
 		
 		{
 			ASSERT(cmsDelayNext);//如果为0，会形成busy loop,占用大量cpu

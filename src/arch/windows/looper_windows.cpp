@@ -46,7 +46,8 @@ int Looper_Windows::StartHelper(bool newThread)
 {
 	if (mLooperInternalData->mLooperRunning)
 	{
-		LogW(TAG,"mLooperRunning=%d,CurrentLooper=%p", mLooperInternalData->mLooperRunning, CurrentLooper());
+		/* mLooperRunning现在是atomic<bool>,varargs要显式转成int */
+		LogW(TAG,"mLooperRunning=%d,CurrentLooper=%p", (int)(bool)mLooperInternalData->mLooperRunning, CurrentLooper());
 		ASSERT(FALSE);
 		return 0;
 	}
@@ -215,6 +216,17 @@ int Looper_Windows::getMessage(tagLoopMessageInternal& msg)
 		DWORD msDelayNext = INFINITE;
 		ProcessTimer(msDelayNext, mLooperTick - mLastIoTick);
 		msDelayNext = MAX(1, msDelayNext);
+
+		/*
+		XiongWanPing(qoder) 2026.12.17
+		sendMessage等应答时,发送方会先把本looper的最长睡眠时间设成一个有限值,
+		否则没有待办定时器时会一直睡在IOCP上,应答不来了也醒不过来,超时逻辑根本执行不到(R-11)。
+		*/
+		const DWORD waitCap = (DWORD)mLooperInternalData->mWaitCapMs;
+		if (waitCap > 0 && msDelayNext > waitCap)
+		{
+			msDelayNext = waitCap;
+		}
 
 		{
 			//ASSERT(msDelayNext);//如果为0，会形成busy loop,占用大量cpu

@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <atomic>
 #include "core/looper/handler.h"
 
 #define _CONFIG_MONITOR_HANDLER	//用来测试object leaks
@@ -41,7 +42,19 @@ struct tagHandlerInternalData
 	virtual void Dump(int level, bool includingChild = true);
 	void OnPrepareDestructor();
 
-	shared_ptr<Looper> mLooper;//仅在Create成功之后才有效，否则为nullptr
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	mLooper由Create/AddChild所在线程写,却由任意调用线程读(Handler::sendMessage/postMessage都要读),
+	原来直接访问裸成员存在两个问题:一是shared_ptr的读写不是原子的,并发读到半个对象会崩;
+	二是拿到指针后对象可能在解引用前销毁。
+	现在统一走GetLooper/SetLooper:加锁取一份副本,副本在整个调用期间保活(R-13)。
+	mLooper本身不要再被外部直接访问。
+	*/
+	shared_ptr<Looper> GetLooper()const;
+	void SetLooper(shared_ptr<Looper> looper);
+
+	shared_ptr<Looper> mLooper;//仅在Create成功之后才有效，否则为nullptr;只能经由GetLooper/SetLooper访问
+	mutable CriticalSection mLooperCS;//保护mLooper,粒度比全局gInternalDataCS细,避免热路径send/post互相串行
 	Handler* mHandler = nullptr;
 	string mObjectName;
 	LONGLONG mTickDestroy = 0;//用来计算此handler从收到OnDestroy()到析构的时间
@@ -55,9 +68,16 @@ struct tagHandlerInternalData
 	bool mPassive : 1;// = true;//被动型object,被动型是指可对外提供服务，但没有未决业务这个概念,需要采用mSelfRef保活
 					  //被动型object需要调用AddChild挂在parent上面才能收到BM_DESTROY来销毁
 					  //而主动型AddChild是可选的,业务完结时它能自动销毁
-	bool mCreated : 1;// = false;//c++11不支持,c++20才支持
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	mCreated/mDestroy由调用线程写(handler.cpp的MarkDestroyed/Destroy),
+	由looper线程读(handlerinternaldata.cpp/looper_linux.cpp),位域并发访问是数据竞争;
+	改成atomic<bool>后所有读写点无需改动,只是不再有UB(R-13)。
+	其余位域只在handler自己的looper线程内使用,保持位域以省内存。
+	*/
+	std::atomic<bool> mCreated;// = false;//c++11不支持,c++20才支持
 	bool mOnCreateCalled : 1;//=false
-	bool mDestroy : 1;// = false;
+	std::atomic<bool> mDestroy;// = false;
 	bool mDestroyMarkCalled : 1;
 	bool mOnDestroyCalled : 1;//=false
 	bool mIsLooper : 1;// = false;

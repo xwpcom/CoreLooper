@@ -271,7 +271,7 @@ int tagHandlerInternalData::AddChildHelper(weak_ptr<Handler> wpChild, string nam
 			//考虑跨looper创建普通handler
 			auto parentLooper = dynamic_pointer_cast<Looper>(Looper::CurrentLooper()->shared_from_this());
 			child->mThreadId = mHandler->mThreadId;
-			child->mInternalData->mLooper = parentLooper;
+			child->mInternalData->SetLooper(parentLooper);
 
 			if (!parentLooper)
 			{
@@ -516,15 +516,21 @@ long tagHandlerInternalData::SetTimerEx(UINT interval, shared_ptr<tagTimerExtraI
 		return obj->SetTimerEx(mHandler, interval, info);
 	}
 
-	if (mLooper)
+	auto looper = GetLooper();
+	if (looper)
 	{
 		if (!mTimerManager)
 		{
-			auto obj = dynamic_cast<LooperImpl*>(mLooper.get());
+			auto obj = dynamic_cast<LooperImpl*>(looper.get());
+			if (!obj)
+			{
+				LogW(TAG,"Fail %s due to looper is NOT a LooperImpl", __func__);
+				return 0;
+			}
 			mTimerManager = obj->GetTimerManager();
 		}
 
-		return mLooper->SetTimerEx(mHandler, interval, info);
+		return looper->SetTimerEx(mHandler, interval, info);
 	}
 
 	LogW(TAG,"Fail %s due to mLooper is null", __func__);
@@ -539,15 +545,21 @@ long tagHandlerInternalData::SetTimer(UINT interval)
 		return obj->SetTimer(mHandler, interval);
 	}
 
-	if (mLooper)
+	auto looper = GetLooper();
+	if (looper)
 	{
 		if (!mTimerManager)
 		{
-			auto obj = dynamic_cast<LooperImpl*>(mLooper.get());
+			auto obj = dynamic_cast<LooperImpl*>(looper.get());
+			if (!obj)
+			{
+				LogW(TAG,"Fail %s due to looper is NOT a LooperImpl", __func__);
+				return 0;
+			}
 			mTimerManager = obj->GetTimerManager();
 		}
 
-		return mLooper->SetTimer(mHandler, interval);
+		return looper->SetTimer(mHandler, interval);
 	}
 
 	LogW(TAG,"Fail %s due to mLooper is null", __func__);
@@ -563,12 +575,30 @@ void tagHandlerInternalData::KillTimer(long& timerId)
 		return;
 	}
 
-	if (!mLooper)
+	auto looper = GetLooper();
+	if (!looper)
 	{
 		return;
 	}
 
-	mLooper->KillTimer(mHandler, timerId);
+	looper->KillTimer(mHandler, timerId);
+}
+
+/*
+XiongWanPing(qoder) 2026.12.17
+mLooper由Create/AddChild线程写、由任意调用线程读,shared_ptr的并发读写不是原子的,
+所以取用时加锁拿副本,副本在调用期间保证looper对象有效(R-13)。
+*/
+shared_ptr<Looper> tagHandlerInternalData::GetLooper()const
+{
+	AutoLock lock(&mLooperCS);
+	return mLooper;
+}
+
+void tagHandlerInternalData::SetLooper(shared_ptr<Looper> looper)
+{
+	AutoLock lock(&mLooperCS);
+	mLooper = looper;
 }
 
 string tagHandlerInternalData::GetName()const

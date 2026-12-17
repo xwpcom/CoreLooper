@@ -52,6 +52,92 @@ bool LooperImpl::IsRunning()const
 	return mLooperInternalData->mLooperRunning;
 }
 
+/*
+XiongWanPing(qoder) 2026.12.17
+sendMessage同步等待应答的超时上限,单位ms,0表示无限等待(保持改动前的行为可回退)。
+默认取0而不是某个有限值:框架内部多处sendMessage传的是发送方栈上的地址或this,
+超时放弃等待会让对端读到已析构的对象,风险大于收益;
+死等的可观测性由"慢应答告警"(mSendAckSlowCount)提供,确认过调用点确实不携带
+发送方拥有的指针之后,再针对具体场景SetSendAckTimeoutMs。
+*/
+static UINT gSendAckTimeoutMs = 0;
+
+/*
+全局累计的sendMessage等待应答超时次数:超时可能发生在用完即回收的stack looper上,
+per-looper计数会随之消失,所以再留一份全局的(做成文件级static,避免CORE_EXPORT导出静态数据成员)。
+*/
+static std::atomic<ULONGLONG> gSendAckTimeoutCountTotal = 0;
+
+/* 等待应答超过2秒的次数,同样保留一份全局计数,含义见sendMessageHelper里的慢应答告警 */
+static std::atomic<ULONGLONG> gSendAckSlowCountTotal = 0;
+
+ULONGLONG LooperImpl::GetGlobalSendAckTimeoutCount()
+{
+	return gSendAckTimeoutCountTotal.load();
+}
+
+ULONGLONG LooperImpl::GetGlobalSendAckSlowCount()
+{
+	return gSendAckSlowCountTotal.load();
+}
+
+void LooperImpl::SetSendAckTimeoutMs(UINT ms)
+{
+	gSendAckTimeoutMs = ms;
+}
+
+UINT LooperImpl::GetSendAckTimeoutMs()
+{
+	return gSendAckTimeoutMs;
+}
+
+ULONGLONG LooperImpl::GetSendAckTimeoutCount()const
+{
+	return mLooperInternalData->mSendAckTimeoutCount;
+}
+
+ULONGLONG LooperImpl::GetSendAckSlowCount()const
+{
+	return mLooperInternalData->mSendAckSlowCount;
+}
+
+ULONGLONG LooperImpl::GetDropPostCount()const
+{
+	return mLooperInternalData->mDropPostCount;
+}
+
+ULONGLONG LooperImpl::GetDropSendCount()const
+{
+	return mLooperInternalData->mDropSendCount;
+}
+
+ULONGLONG LooperImpl::GetCrossThreadTimerRejectCount()const
+{
+	return mLooperInternalData->mCrossThreadTimerRejectCount;
+}
+
+ULONGLONG LooperImpl::GetCrossThreadCancelRejectCount()const
+{
+	return mLooperInternalData->mCrossThreadCancelRejectCount;
+}
+
+/*
+丢弃消息/拒绝跨线程调用的日志限频:同一looper首次立即打印,之后每5秒最多一条。
+looper停止后app可能持续post,不限频会把日志刷爆(R-33)。
+计数不受限频影响,始终累加。
+*/
+static bool shouldLogChannelDiag(tagLooperInternalData *data)
+{
+	auto tick = ShellTool::GetTickCount64();
+	if (tick - data->mTickDropLog < 5000)
+	{
+		return false;
+	}
+
+	data->mTickDropLog = tick;
+	return true;
+}
+
 void LooperImpl::SetCurrentLooper(LooperImpl *looper)
 {
 	if (looper)
@@ -370,6 +456,18 @@ void LooperImpl::KillTimer(Handler *handler, long& timerId)
 
 	if (!IsCurrentThread())
 	{
+		/*
+		XiongWanPing(qoder) 2026.12.17
+		Release下ASSERT被编译掉,跨线程KillTimer原来是彻底静默(R-19):
+		上层以为定时器已停,实际还在回调。这里维持拒绝的行为不变,但一定要留下痕迹。
+		*/
+		++mLooperInternalData->mCrossThreadTimerRejectCount;
+		if (shouldLogChannelDiag(mLooperInternalData.get()))
+		{
+			LogE(TAG,"cross-thread KillTimer rejected,handler=%p,call it in the handler's looper thread,rejectTotal=" FMT_LONGLONG,
+				(void*)handler, (ULONGLONG)mLooperInternalData->mCrossThreadTimerRejectCount);
+		}
+
 		ASSERT(FALSE);
 		return ;
 	}
@@ -388,6 +486,14 @@ long LooperImpl::SetTimerEx(Handler *handler, UINT interval, shared_ptr<tagTimer
 
 	if (!IsCurrentThread())
 	{
+		/* 同KillTimer:Release下不能静默拒绝跨线程SetTimer,返回0且计数(R-19) */
+		++mLooperInternalData->mCrossThreadTimerRejectCount;
+		if (shouldLogChannelDiag(mLooperInternalData.get()))
+		{
+			LogE(TAG,"cross-thread SetTimer rejected,handler=%p,interval=%u,rejectTotal=" FMT_LONGLONG,
+				(void*)handler, interval, (ULONGLONG)mLooperInternalData->mCrossThreadTimerRejectCount);
+		}
+
 		ASSERT(FALSE);
 		return 0;
 	}
@@ -513,20 +619,35 @@ LRESULT LooperImpl::dispatchMessage(tagLoopMessageInternal& msg)
 		ret = OnThreadMessage(msg);
 	}
 
-	if (msg.mDone)
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	原来 mDone/mAck/mSendLooper 是发送方栈上的三个裸指针,存在三个问题:
+	1)发送方一旦超时放弃等待,栈对象随即析构,这里继续写就是野指针;
+	  现在ack是发送方与队列共享的tagSendAck,发送方放弃后仍由本消息持有,写入安全。
+	2)发送方可能是sendMessage时临时构造的stack looper,用完即归还给池,裸指针会在其失效后被复用,
+	  改成weak_ptr,已失效就不唤醒。
+	3)顺序仍然是 先写mAck → 发布mDone → 最后Wakeup(与改动前一致):
+	  Wakeup不能提到发布mDone之前,否则发送方被唤醒后读到的mDone还是false,只能重新睡下去,
+	  而对端不会再发第二次唤醒,它就要一直睡到超时才返回,表现为界面间隔性卡住数秒。
+	  串口等阻塞api会让应答正好落在发送方睡眠期间,踩中概率极高。
+	  发送方读到mDone=true时必然能读到mAck,由atomic的release/acquire保证,无需把Wakeup提前。
+	*/
+	auto ack = msg.mAckObj;
+	if (ack)
 	{
-		if (msg.mAck)
-		{
-			*msg.mAck = ret;
-		}
+		ack->mAck = ret;
 
-		*msg.mDone = true;
+		/* 先发布应答 */
+		ack->mDone.store(true);
 
-		/* 由于SenderLooper是采用sendMessage调用到此,能保证SenderLooper到此一直有效 */
-		if (msg.mWaitAck && msg.mSendLooper)
+		/* 再唤醒发送方,让它立刻从SingleStep里取出应答返回 */
+		if (msg.mWaitAck)
 		{
-			ASSERT(msg.mSendLooper != this);
-			msg.mSendLooper->Wakeup();
+			auto sender = ack->mSendLooper.lock();
+			if (sender && sender.get() != this)
+			{
+				sender->Wakeup();
+			}
 		}
 	}
 
@@ -649,15 +770,23 @@ LPVOID LooperImpl::_WorkThreadCB(LPVOID p)
 
 LRESULT LooperImpl::postMessage(shared_ptr<Handler>handler, UINT msg, WPARAM wp, LPARAM lp)
 {
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	返回值约定: 0=消息已入队, 非0=消息没有入队(-1 looper已停止, -2 looper从未启动)。
+	原来两种丢弃都返回0,而调用方(handler.cpp的PostDispose等)是按"0表示已入队,我可以放手"来写的,
+	于是消息没了、自己持有的引用也放了,变成静默丢失(R-10)。
+	*/
 	if (!mLooperInternalData->mLooperRunning && !mLooperInternalData->mAttachThread)
 	{
-		if(handler)
+		++mLooperInternalData->mDropPostCount;
+		if(handler && shouldLogChannelDiag(mLooperInternalData.get()))
 		{
-			LogW(TAG,"skip postMessage(handler=%s,msg=%d)",handler->GetObjectName().c_str(),msg);
+			LogW(TAG,"skip postMessage(handler=%s,msg=%d),looper not running,dropTotal=" FMT_LONGLONG,
+				handler->GetObjectName().c_str(),msg,(ULONGLONG)mLooperInternalData->mDropPostCount);
 		}
-		
+
 		//ASSERT(FALSE);
-		return 0;
+		return -2;
 	}
 
 	tagLoopMessageInternal loopMsg;
@@ -684,12 +813,24 @@ LRESULT LooperImpl::postMessage(shared_ptr<Handler>handler, UINT msg, WPARAM wp,
 			AutoLock lock(&mLooperInternalData->mMessageLock);
 			if (!mLooperInternalData->mLooperRunning)
 			{
+				/* 与mLooperRunning的写方(本looper线程)在同一把锁之外,这里在锁内再确认一次 */
+				++mLooperInternalData->mDropPostCount;
 				return -1;
 			}
 			mLooperInternalData->mMessageList.push_back(loopMsg);
 		}
 
-		PostQueuedCompletionStatus(mLooperHandle);
+		if (!PostQueuedCompletionStatus(mLooperHandle))
+		{
+			/*
+			消息已入队,唤醒失败不会丢消息(下一次定时器或IO会把它取走),
+			但会造成延迟,所以只告警不改变返回值。
+			*/
+			if (shouldLogChannelDiag(mLooperInternalData.get()))
+			{
+				LogW(TAG,"fail to wakeup looper,msg=%d", msg);
+			}
+		}
 	}
 
 	return 0;
@@ -700,8 +841,19 @@ LRESULT LooperImpl::sendMessage(shared_ptr<Handler> handler, UINT msg, WPARAM wp
 {
 	if (!mLooperInternalData->mLooperRunning)
 	{
+		/*
+		XiongWanPing(qoder) 2026.12.17
+		这里维持返回0:sendMessage的返回值在很多app里被当作指针或业务结果,
+		改成非0的风险大于收益,所以只加计数+限频日志把"静默丢弃"变成可观测指标(R-10/R-33)。
+		*/
+		++mLooperInternalData->mDropSendCount;
+		if (shouldLogChannelDiag(mLooperInternalData.get()))
+		{
+			LogW(TAG,"looper is NOT running,skip msg(%d),dropTotal=" FMT_LONGLONG,
+				msg, (ULONGLONG)mLooperInternalData->mDropSendCount);
+		}
+
 		//ASSERT(FALSE);
-		LogW(TAG,"looper is NOT running,skip msg(%d)", msg);
 		return 0;
 	}
 
@@ -725,15 +877,19 @@ LRESULT LooperImpl::sendMessage(shared_ptr<Handler> handler, UINT msg, WPARAM wp
 		}
 	}
 
-	bool done = false;
-	LRESULT ack = 0;/* 默认不能为-1,原因是app可能把返回值当指针 */
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	ack用shared_ptr而不是栈变量:等待应答可以超时退出,退出后消息可能还在对端队列里,
+	对端稍后仍会写它,共享所有权保证写到的是有效内存(见tagSendAck)。
+	mAck默认0而不是-1,原因是app可能把返回值当指针。
+	*/
+	auto ack = std::make_shared<tagSendAck>();
 	tagLoopMessageInternal loopMsg;
 	loopMsg.mHandler = handler;
 	loopMsg.mMsg = msg;
 	loopMsg.mWP = wp;
 	loopMsg.mLP = lp;
-	loopMsg.mDone = &done;
-	loopMsg.mAck = &ack;
+	loopMsg.mAckObj = ack;
 
 	/*
 	注意:
@@ -752,28 +908,64 @@ LRESULT LooperImpl::sendMessage(shared_ptr<Handler> handler, UINT msg, WPARAM wp
 		if (looper)
 		{
 			sendMessageHelper(loopMsg, *looper);
-			return ack;
+			return ack->mDone.load() ? ack->mAck : 0;
 		}
 	}
 
-#if defined MSC_VER && !defined _DEBUG
-	//Looper_Windows和win32 thread互相send message时容易死锁,所以要用postMessage
-	ASSERT(FALSE);//please use postMessage
-	return 0;
-#endif
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	下面的跨线程告警原来写成 #if defined MSC_VER,少一个下划线,宏永远未定义,
+	整段死锁提示在Release里从未生效过(R-09)。
+	修正宏之后不能直接ASSERT/return 0:从非looper线程调用sendMessage本身是被支持的
+	(内部会临时构造stack looper),真正会死锁的只是"win32线程与本looper互相同步对发"这一种。
+	所以本轮只观测不改行为,先统计出真实误用面,再决定是否拦截。
+	*/
+	static std::atomic<ULONGLONG> gStackLooperSendCount = 0;
+	++gStackLooperSendCount;
+	if (shouldLogChannelDiag(mLooperInternalData.get()))
+	{
+		LogW(TAG,"sendMessage from non-looper thread(need stack looper),msg=%d,"
+			"do NOT let the target looper send back to this win32 thread or it deadlocks,use postMessage instead,total=" FMT_LONGLONG,
+			msg, (ULONGLONG)gStackLooperSendCount);
+	}
 
 	_StackLooperSendMessage(loopMsg);
-	return ack;
+	return ack->mDone.load() ? ack->mAck : 0;
 }
 
 void LooperImpl::sendMessageHelper(tagLoopMessageInternal& msg, LooperImpl& looper)
 {
-	msg.mSendLooper = &looper;
+	auto ack = msg.mAckObj;
+	if (!ack)
+	{
+		/* 没有应答载体说明调用方不是sendMessage,不该在这里等待 */
+		ASSERT(FALSE);
+		return;
+	}
+
+	/*
+	记录发送方looper,dispatchMessage应答时要唤醒它(发送方此刻可能正阻塞在自己的getMessage里,
+	没有唤醒就只能等到超时)。
+	用weak_from_this而不是shared_from_this:前者在对象不是shared_ptr持有时返回空weak_ptr,不会抛异常;
+	另外它天然覆盖"发送方是用完即回收的临时looper"这种情况,对象没了就不再唤醒。
+	*/
+	auto sender = std::static_pointer_cast<LooperImpl>(std::shared_ptr<Handler>(looper.weak_from_this().lock()));
+	if (sender)
+	{
+		ack->mSendLooper = sender;
+	}
+	else
+	{
+		/* 发送方不是shared_ptr持有的looper:框架在StartHelper里就要求shared_from_this,正常不会走到这里 */
+		ASSERT(FALSE);
+	}
 
 	{
 		AutoLock lock(&mLooperInternalData->mMessageLock);
 		if (!mLooperInternalData->mLooperRunning)
 		{
+			/* 入队前最后一刻looper停了:消息确定不会派发,这里丢弃并计数,返回值仍保持0(R-10) */
+			++mLooperInternalData->mDropSendCount;
 			return;
 		}
 		mLooperInternalData->mMessageList.push_back(msg);
@@ -789,10 +981,93 @@ void LooperImpl::sendMessageHelper(tagLoopMessageInternal& msg, LooperImpl& loop
 	TickDumper check(__func__, false, 100);
 #endif
 */
-	while (!*msg.mDone)
+	/*
+	XiongWanPing(qoder) 2026.12.17
+	原来的 while(!*msg.mDone) looper.SingleStep(); 没有任何退出条件:
+	目标handler把这条消息投递回自己(或级联对发)时会永久挂死,且现场看不出原因(R-11)。
+	超时上限默认关闭(见gSendAckTimeoutMs=0),原因是框架内部有多处sendMessage传的是发送方
+	栈上或对象自身的指针(BM_CHILD_DTOR传this、BM_ADD_CHILD传&child、BM_FIND_OBJECT/BM_GET_CHILD
+	传&info、BM_POST_RUNNABLE传info.get()...),一旦超时放弃等待,发送方栈帧析构后对端再读就是野指针,
+	这个风险比死等更难查。所以本轮只观测(慢应答告警),放弃等待留给app显式开启。
+	*/
+	const UINT cmsTimeout = gSendAckTimeoutMs;
+	ULONGLONG tickStart = ShellTool::GetTickCount64();
+
+	/*
+	发送方在SingleStep里睡多久由它自己的getMessage决定,没有待办定时器时会睡到无穷。
+	等应答期间必须给它一个有限的睡眠上限,否则唤醒一旦丢失(例如发送方looper不是shared_ptr持有,
+	weak_ptr拿不到就不再唤醒),发送方永远醒不过来,超时检查和慢应答告警都没机会执行。
+	任何退出路径都要恢复原值,不然会永久改变这个looper的等待行为。
+	*/
+	auto& waitCap = looper.mLooperInternalData->mWaitCapMs;
+	const DWORD capSaved = (DWORD)waitCap;
+	const DWORD pollCapMs = 20;
+
+	/* 应答超过这个时长说明目标handler把自己阻塞住了(串口等阻塞api最常见),告警一次 */
+	const ULONGLONG cmsSlowWarnMs = 2000;
+	bool slowWarned = false;
+
+	while (!ack->mDone.load())
 	{
+		DWORD rest = pollCapMs;
+		if (0 != cmsTimeout)
+		{
+			auto used = ShellTool::GetTickCount64() - tickStart;
+			auto remain = (used >= cmsTimeout) ? 1 : (DWORD)(cmsTimeout - (UINT)used);
+			if (remain < rest)
+			{
+				rest = remain;
+			}
+		}
+		waitCap = rest;
+
 		looper.SingleStep();
+
+		auto used = ShellTool::GetTickCount64() - tickStart;
+		if (!slowWarned && used >= cmsSlowWarnMs)
+		{
+			slowWarned = true;
+			++looper.mLooperInternalData->mSendAckSlowCount;
+			++gSendAckSlowCountTotal;
+			/* handler只打指针不打名字,名字属于目标线程的共享数据,这里再读一次会引入新的竞争 */
+			LogW(TAG,"sendMessage wait ack too long=" FMT_LONGLONG "ms(used NOT blocked in OnMessage),msg=%d,handler=%p,targetThread=%u,slowTotal=" FMT_LONGLONG,
+				used, msg.mMsg,
+				msg.mHandler ? (void*)msg.mHandler.get() : nullptr,
+				(unsigned int)mThreadId,
+				(ULONGLONG)gSendAckSlowCountTotal);
+		}
+
+		if (0 == cmsTimeout)
+		{
+			continue;
+		}
+
+		if (used < cmsTimeout)
+		{
+			continue;
+		}
+
+		waitCap = capSaved;
+
+		/*
+		计数落在发送方looper上(this是接收方);
+		发送方可能是用完即回收的stack looper,所以同时累加全局计数,保证任何线程都能观测到。
+		*/
+		++looper.mLooperInternalData->mSendAckTimeoutCount;
+		++gSendAckTimeoutCountTotal;
+
+		/* 放弃应答所有权,后续对端的写入落在tagSendAck上,不再碰本线程栈 */
+		msg.mAckObj = nullptr;
+		LogE(TAG,"sendMessage wait ack timeout=%ums,msg=%d,handler=%p,targetThread=%u,globalTimeoutTotal=" FMT_LONGLONG,
+			cmsTimeout, msg.mMsg,
+			msg.mHandler ? (void*)msg.mHandler.get() : nullptr,
+			(unsigned int)mThreadId,
+			(ULONGLONG)gSendAckTimeoutCountTotal);
+		return;
 	}
+
+	/* 正常拿到应答,恢复本looper原来的等待上限 */
+	waitCap = capSaved;
 }
 
 int LooperImpl::ProcessTimer(DWORD& cmsDelayNext, ULONGLONG ioIdleTick)
@@ -975,6 +1250,14 @@ void LooperImpl::CancelRunnableInQueue(shared_ptr<Handler>& handler, shared_ptr<
 {
 	if (!IsMyselfThread())
 	{
+		/* 跨线程取消队列里的Runnable没有意义(消息可能已被取走),维持拒绝但留下痕迹(R-19) */
+		++mLooperInternalData->mCrossThreadCancelRejectCount;
+		if (shouldLogChannelDiag(mLooperInternalData.get()))
+		{
+			LogE(TAG,"cross-thread CancelRunnableInQueue rejected,runnable=%p,rejectTotal=" FMT_LONGLONG,
+				(void*)runnable.get(), (ULONGLONG)mLooperInternalData->mCrossThreadCancelRejectCount);
+		}
+
 		ASSERT(FALSE);
 		return;
 	}
