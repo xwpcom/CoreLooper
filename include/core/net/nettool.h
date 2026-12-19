@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 namespace Bear {
 namespace Core
 {
@@ -14,7 +14,7 @@ public:
 	static std::string GetGateWay(std::string ifName = GetInterfaceName());
 	static std::string GetInterfaceName();
 	static std::vector<std::string> GetMacs();
-	static bool MacExists(const std::string& mac);
+	static bool macExists(const std::string& mac,vector<std::string> macs={});
 };
 }
 }

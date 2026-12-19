@@ -188,6 +188,17 @@ void HttpGet::OnConnect(Channel *endPoint, long error, ByteBuffer *pBox, Bundle*
 				);
 			}
 		}
+		if (mReadToClose)
+		{
+			//XiongWanPing(qoder) 2026.12.19
+			//无Content-Length的应答只能靠"连接断开"判正文结束,所以要主动要求短连接;
+			//否则HTTP/1.1服务端发完正文仍保持会话,我们只能等到超时才收尾
+			//调用方自己加了Connection头时听调用方的
+			if (mHeaders.find("Connection") == mHeaders.end())
+			{
+				req += "Connection: close\r\n";
+			}
+		}
 		if (mBodyRawData.length() > 0)
 		{
 			req += StringTool::Format("Content-Length: %d\r\n", (int)mBodyRawData.length());
@@ -306,6 +317,7 @@ void HttpGet::ParseInbox()
 					HttpAcker obj;
 					obj.Parse(header, true);
 					mAckHeaders = obj.fields();
+					mAckHeadRaw = header;//XiongWanPing(qoder) 2026.12.19 保留原样,供调用方认头
 				}
 
 				string header(ps, pEnd - ps);
@@ -387,13 +399,32 @@ void HttpGet::ParseInbox()
 							auto text = pEnd + strlen(key);
 							mAckInfo.mAckBody.Write((char*)text);
 
-							auto aleka = strstr(ps, "Demo-Webs\r\n");//aleka Server
-							if (aleka && !strstr(pEnd, "}"))
+							if (mReadToClose)
 							{
+								/*
+								XiongWanPing(qoder) 2026.12.19
+								"读到对端关闭"模式:本模式的请求已带Connection: close,
+								应答无Content-Length又非chunked时,正文结束标志就是连接断开,
+								首段TCP数据不能当整份正文。
+								实例:映翰通615TH09首页4923字节(头314+正文4605),首个分段只带1158字节,
+								而品牌指纹check_auth.jsp在正文偏移3250,旧逻辑在这里收尾必然认不出型号。
+								*/
 								done = false;
-								LogV(mTag, "need more data");
+								mAckInfo.mWaitClose = true;
+								LogV(mTag, "no content-length,wait peer close(body=%d)", (int)mAckInfo.mAckBody.length());
 								mInbox.clear();
 								SwitchStatus(eHttpAckStatus_ReceivingBody);
+							}
+							else
+							{
+								auto aleka = strstr(ps, "Demo-Webs\r\n");//aleka Server
+								if (aleka && !strstr(pEnd, "}"))
+								{
+									done = false;
+									LogV(mTag, "need more data");
+									mInbox.clear();
+									SwitchStatus(eHttpAckStatus_ReceivingBody);
+								}
 							}
 						}
 
@@ -592,7 +623,7 @@ void HttpGet::OnRecvHttpAckBody(LPVOID data, int dataLen)
 				//LogV(mTag, "len=%d,pending %d bytes", len, mAckInfo.mContentLength - len);
 			}
 
-			if (len == mAckInfo.mContentLength)
+			if (!mAckInfo.mWaitClose && len == mAckInfo.mContentLength)
 			{
 				SwitchStatus(eHttpAckStatus_Done);
 			}
@@ -604,7 +635,8 @@ void HttpGet::OnRecvHttpAckBody(LPVOID data, int dataLen)
 		mAckInfo.mAckBody.Write(data, dataLen);
 		mAckInfo.mAckBody.MakeSureEndWithNull();
 
-		if (!mAckInfo.mChunked && mAckInfo.mAckBody.length() == mAckInfo.mContentLength)
+		if (!mAckInfo.mChunked && !mAckInfo.mWaitClose
+			&& mAckInfo.mAckBody.length() == mAckInfo.mContentLength)
 		{
 			mAckInfo.mAckBody.MakeSureEndWithNull();
 			SwitchStatus(eHttpAckStatus_Done);
@@ -667,6 +699,31 @@ void HttpGet::SwitchStatus(HttpGet::eHttpAckStatus status)
 	}
 }
 
+void HttpGet::OnClose(Channel* endPoint)
+{
+	/*
+	XiongWanPing(qoder) 2026.12.19
+	"读到对端关闭"模式下,连接断开就是正文读完的信号,已收数据按成功交付;
+	其余情形沿用原逻辑(未收尾即断开由OnDestroy报error=-1)。
+	超时不走到这里:SimpleConnect::OnTimer对mTimer_AutoClose是直接Destroy,
+	到点收尾在OnDestroy里做(本模式下已收到正文时按error=0交付,见那里)。
+	*/
+	if (mAckInfo.mWaitClose && !mSignaled
+		&& mAckInfo.mHttpAckStatus == eHttpAckStatus_ReceivingBody)
+	{
+		if (mVerbose)
+		{
+			LogV(mTag, "peer closed,body done(%d bytes)", (int)mAckInfo.mAckBody.length());
+		}
+
+		mAckInfo.mWaitClose = false;
+		SwitchStatus(eHttpAckStatus_Done);//内部会Destroy
+		return;
+	}
+
+	__super::OnClose(endPoint);
+}
+
 void HttpGet::OnDestroy()
 {
 	if (mVerbose)
@@ -678,13 +735,30 @@ void HttpGet::OnDestroy()
 
 	if (!mSignaled)
 	{
+		/*
+		XiongWanPing(qoder) 2026.12.19
+		"读到对端关闭"模式下超时收尾:本模式没有Content-Length可比对,整个超时窗口都没有新数据
+		就意味着对方已经发完(部分固件不认Connection: close,会话一直挂着不关)。
+		此时正文按error=0交付,否则探测流程会把一台正常应答的路由器判成"无应答"。
+		连状态行都没解析出来(还停在WaitHeader)时仍然报-1,不编造成功。
+		交付的是尽力而为的正文,调用方该做的内容校验一样都不能省。
+		*/
+		int err = -1;
+		if (mReadToClose && mAckInfo.mWaitClose
+			&& mAckInfo.mHttpAckStatus == eHttpAckStatus_ReceivingBody
+			&& mAckInfo.mAckBody.length() > 0)
+		{
+			LogV(mTag, "timeout in read-to-close,deliver %d bytes", (int)mAckInfo.mAckBody.length());
+			err = 0;
+		}
+
 		mSignaled = true;
 		if (mCB)
 		{
-			mCB(mUrl, -1, mAckInfo.mAckBody);
+			mCB(mUrl, err, mAckInfo.mAckBody);
 		}
 
-		SignalHttpGetAck(this, mUrl, -1, mAckInfo.mAckBody);
+		SignalHttpGetAck(this, mUrl, err, mAckInfo.mAckBody);
 	}
 }
 

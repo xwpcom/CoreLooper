@@ -355,6 +355,30 @@ public:
 #endif
 
 protected:
+	/*
+	XiongWanPing(qoder) 2026.12.19
+	取自身的weak_ptr。C++17才有weak_from_this,t21/t31用的gcc5.4(mips)没有,
+	而且那代libstdc++把观测指针放在基类private里,派生类也够不着。
+	这里不能直接换成shared_from_this:栈上临时looper不是shared_ptr持有的,
+	对这种对象调shared_from_this会抛bad_weak_ptr,而weak_from_this只是返回空。
+	所以老工具链走try/catch兜住,语义对齐"取不到就当空";新工具链仍用weak_from_this,无异常开销。
+	*/
+	std::weak_ptr<Handler> SelfWeak()
+	{
+#if defined(__cpp_lib_enable_shared_from_this) && (__cpp_lib_enable_shared_from_this >= 201603L)
+		return weak_from_this();
+#else
+		try
+		{
+			return std::weak_ptr<Handler>(shared_from_this());
+		}
+		catch (...)
+		{
+			return std::weak_ptr<Handler>();
+		}
+#endif
+	}
+
 	void *operator new(size_t) = delete; //disable new,please use make_shared
 	typedef LRESULT(Handler::*PFN_OnMessage)(WPARAM wp, LPARAM lp);
 

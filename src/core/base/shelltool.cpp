@@ -2074,7 +2074,7 @@ uint32_t ShellTool::str2Int(const string& addr)
 		v = 1024 * (uint32_t)atoll(addr.c_str());
 	}
 	else if (addr.find("0x") == 0 || addr.find("0X") == 0) {
-		v = strtoll(addr.c_str() + 2, nullptr, 16);
+		v = (uint32_t)strtoll(addr.c_str() + 2, nullptr, 16);
 	}
 	else {
 		

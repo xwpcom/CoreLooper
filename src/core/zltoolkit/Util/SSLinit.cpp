@@ -124,12 +124,15 @@ SSL_Initor::~SSL_Initor() {
 }
 
 bool SSL_Initor::loadCertificate(const string& pem_or_p12, bool serverMode, const string& passwd, bool isFile, bool isDefault) {
+	//XiongWanPing(qoder) 2026.12.19 支持热更新：整段加载期间独占，防止和握手中的getSSLCtx/setContext交错
+	std::lock_guard<std::recursive_mutex> lkr(_mx);
 	return loadCertificate(SSLUtil::loadPublicKey(pem_or_p12, passwd, isFile).get(),
 		SSLUtil::loadPrivateKey(pem_or_p12, passwd, isFile).get(),
 		serverMode, isDefault);
 }
 
 bool SSL_Initor::loadCertificate(X509* public_key, EVP_PKEY* private_key, bool serverMode, bool isDefault) {
+	std::lock_guard<std::recursive_mutex> lkr(_mx);
 	return setContext(SSLUtil::getServerName(public_key),
 		SSLUtil::makeSSLContext(public_key, private_key, serverMode),
 		serverMode, isDefault);
@@ -177,6 +180,8 @@ bool SSL_Initor::setContext(const string& vhost, const shared_ptr<SSL_CTX>& ctx,
 	if (!ctx) {
 		return false;
 	}
+	//XiongWanPing(qoder) 2026.12.19 写_ctx_empty/_ctxs/_default_vhost，reload时握手线程正在读它们
+	std::lock_guard<std::recursive_mutex> lkr(_mx);
 	setupCtx(ctx.get());
 
 #if defined(ENABLE_OPENSSL)
@@ -238,6 +243,8 @@ void SSL_Initor::setupCtx(SSL_CTX* ctx) {
 
 shared_ptr<SSL> SSL_Initor::makeSSL(bool serverMode) {
 #if defined(ENABLE_OPENSSL)
+	//XiongWanPing(qoder) 2026.12.19 取_ctx_empty时加锁，shared_ptr的拷贝赋值不是原子操作
+	std::lock_guard<std::recursive_mutex> lkr(_mx);
 #ifdef SSL_ENABLE_SNI
 	//openssl 版本支持SNI
 	return SSLUtil::makeSSL(_ctx_empty[serverMode].get());
@@ -251,25 +258,43 @@ shared_ptr<SSL> SSL_Initor::makeSSL(bool serverMode) {
 }
 
 bool SSL_Initor::trustCertificate(X509* cer, bool serverMode) {
+	//XiongWanPing(qoder) 2026.12.19 读_ctx_empty，加锁与reload互斥
+	std::lock_guard<std::recursive_mutex> lkr(_mx);
 	return SSLUtil::trustCertificate(_ctx_empty[serverMode].get(), cer);
 }
 
 bool SSL_Initor::trustCertificate(const string& pem_p12_cer, bool serverMode, const string& passwd, bool isFile) {
+	//XiongWanPing(qoder) 2026.12.19 loadPublicKey会把文件路径写进SSLUtil::gP12FilePath，
+	//后面的makeSSLContext又要拿它去加载中间证书链，这两步之间不能插入别的加载，否则链会配错
+	std::lock_guard<std::recursive_mutex> lkr(_mx);
 	return trustCertificate(SSLUtil::loadPublicKey(pem_p12_cer, passwd, isFile).get(), serverMode);
 }
 
 std::shared_ptr<SSL_CTX> SSL_Initor::getSSLCtx(const string& vhost, bool serverMode) {
+	//XiongWanPing(qoder) 2026.12.19 每次握手都会走到这里，返回的shared_ptr让旧ctx在活连接上继续存活
+	std::lock_guard<std::recursive_mutex> lkr(_mx);
+
 	if (!serverMode) {
 		return _ctx_empty[serverMode];
 	}
 
-	if (vhost.empty()) {
-		return _ctxs[serverMode][_default_vhost[serverMode]];
+	/*
+	XiongWanPing(qoder) 2026.12.19
+	原来是_ctxs[serverMode][vhost]，而vhost直接取自客户端SNI，等于让远端决定服务端map的内容：
+	每个陌生域名的握手都往map里插一项，既能把表撑大，又和reload线程并发写同一棵树。
+	改成只查不插，查不到返回空指针，由findCertificate走"can not find any certificate"分支。
+	*/
+	const string& name = vhost.empty() ? _default_vhost[serverMode] : vhost;
+	auto it = _ctxs[serverMode].find(name);
+	if (it == _ctxs[serverMode].end()) {
+		return nullptr;
 	}
-	return _ctxs[serverMode][vhost];
+	return it->second;
 }
 
 string SSL_Initor::defaultVhost(bool serverMode) {
+	//XiongWanPing(qoder) 2026.12.19 reload会改写这个string
+	std::lock_guard<std::recursive_mutex> lkr(_mx);
 	return _default_vhost[serverMode];
 }
 

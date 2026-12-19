@@ -34,6 +34,23 @@ public:
 	{
 		return mAckInfo.mHttpAckCode;
 	}
+
+	//原始应答头(状态行+各字段,含结尾空行),按服务端原样保留。
+	//mAckHeaders是解析后的键值表,键名大小写跟服务端走,还有些服务端根本不按规范发;
+	//要认品牌(如Server: Demo-Webs)或取Location时用它最稳
+	string mAckHeadRaw;
+
+	//XiongWanPing(qoder) 2026.12.19
+	//开启"读到对端关闭"模式:应答既无Content-Length又非chunked时(映翰通这类HTTP/1.0设备),
+	//不再拿首段TCP数据就当正文结束,而是一直收到连接断开才以error=0交付。
+	//默认关闭,保持OTA下载/平台上报等老用法行为不变。
+	//开启后请求会自动带上Connection: close(调用方已自行设置时不覆盖)。
+	//只有对端真正关闭连接时才以error=0交付正文;超时视为对方已发完但不关会话,
+	//已收到正文时同样按error=0交付(本模式无长度可比对),连响应头都没收到仍报error=-1
+	void SetReadToClose(bool on)
+	{
+		mReadToClose = on;
+	}
 	
 	void SetHttpAction(const string& action)
 	{
@@ -52,6 +69,8 @@ protected:
 	void OnDestroy();
 
 	void OnConnect(Channel *endPoint, long error, ByteBuffer *pBox, Bundle* extraInfo);
+	//XiongWanPing(qoder) 2026.12.19 连接断开:处于"等对端关闭"状态时正文已收完,按成功交付
+	void OnClose(Channel* endPoint)override;
 	void ParseInbox();
 	void OnRecvHttpAckBody(LPVOID data, int dataLen);
 
@@ -93,6 +112,7 @@ protected:
 			mHttpAckStatus = eHttpAckStatus_WaitHeader;
 			mContentLength = 0;
 			mAckBody.clear();
+			mWaitClose = false;
 
 			if (mFile)
 			{
@@ -109,6 +129,7 @@ protected:
 		FILE			*mFile=nullptr;
 		ULONGLONG		mStartTick=0;//用来计算下载速度
 		bool			mChunked = false;//是否采用Transfer-Encoding: chunked
+		bool			mWaitClose = false;//无Content-Length且非chunked时,正文以连接断开为结束标志
 		double			mSpeed=0.0f;//KB/秒,仅在下载成功后有效
 		bool			mChunkedDoubleCRLF = false;
 		ULONGLONG		mChunkedBytes=0;
@@ -117,6 +138,7 @@ protected:
 
 	string	mUrl;
 	bool mSignaled = false;
+	bool mReadToClose = false;//SetReadToClose开启,详见tagHttpAckInfo::mWaitClose
 
 	struct tagHttpReqInfo
 	{

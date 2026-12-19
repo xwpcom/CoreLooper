@@ -66,10 +66,10 @@ static UINT gSendAckTimeoutMs = 0;
 全局累计的sendMessage等待应答超时次数:超时可能发生在用完即回收的stack looper上,
 per-looper计数会随之消失,所以再留一份全局的(做成文件级static,避免CORE_EXPORT导出静态数据成员)。
 */
-static std::atomic<ULONGLONG> gSendAckTimeoutCountTotal = 0;
+static std::atomic<ULONGLONG> gSendAckTimeoutCountTotal{ 0 };
 
 /* 等待应答超过2秒的次数,同样保留一份全局计数,含义见sendMessageHelper里的慢应答告警 */
-static std::atomic<ULONGLONG> gSendAckSlowCountTotal = 0;
+static std::atomic<ULONGLONG> gSendAckSlowCountTotal{ 0 };
 
 ULONGLONG LooperImpl::GetGlobalSendAckTimeoutCount()
 {
@@ -152,8 +152,8 @@ void LooperImpl::SetCurrentLooper(LooperImpl *looper)
 XiongWanPing(qoder) 2026.12.17
 Object()在"当前线程没有可用looper"时的限频诊断:计数始终累加,日志每5秒最多一条。
 */
-static std::atomic<ULONGLONG> gObjectNoLooperCount = 0;
-static std::atomic<ULONGLONG> gObjectNoLooperTick = 0;
+static std::atomic<ULONGLONG> gObjectNoLooperCount{ 0 };
+static std::atomic<ULONGLONG> gObjectNoLooperTick{ 0 };
 
 shared_ptr<Handler> LooperImpl::Object(const string& url)
 {
@@ -937,13 +937,15 @@ LRESULT LooperImpl::sendMessage(shared_ptr<Handler> handler, UINT msg, WPARAM wp
 	(内部会临时构造stack looper),真正会死锁的只是"win32线程与本looper互相同步对发"这一种。
 	所以本轮只观测不改行为,先统计出真实误用面,再决定是否拦截。
 	*/
-	static std::atomic<ULONGLONG> gStackLooperSendCount = 0;
+	static std::atomic<ULONGLONG> gStackLooperSendCount{ 0 };
 	++gStackLooperSendCount;
 	if (shouldLogChannelDiag(mLooperInternalData.get()))
 	{
+#ifndef _MSC_VER
 		LogW(TAG,"sendMessage from non-looper thread(need stack looper),msg=%d,"
 			"do NOT let the target looper send back to this win32 thread or it deadlocks,use postMessage instead,total=" FMT_LONGLONG,
 			msg, (ULONGLONG)gStackLooperSendCount);
+#endif
 	}
 
 	_StackLooperSendMessage(loopMsg);
@@ -965,8 +967,9 @@ void LooperImpl::sendMessageHelper(tagLoopMessageInternal& msg, LooperImpl& loop
 	没有唤醒就只能等到超时)。
 	用weak_from_this而不是shared_from_this:前者在对象不是shared_ptr持有时返回空weak_ptr,不会抛异常;
 	另外它天然覆盖"发送方是用完即回收的临时looper"这种情况,对象没了就不再唤醒。
+	SelfWeak是同一件事的跨工具链写法(gcc5.4没有weak_from_this,详见Handler::SelfWeak)
 	*/
-	auto sender = std::static_pointer_cast<LooperImpl>(std::shared_ptr<Handler>(looper.weak_from_this().lock()));
+	auto sender = std::static_pointer_cast<LooperImpl>(std::shared_ptr<Handler>(looper.SelfWeak().lock()));
 	if (sender)
 	{
 		ack->mSendLooper = sender;
@@ -981,8 +984,8 @@ void LooperImpl::sendMessageHelper(tagLoopMessageInternal& msg, LooperImpl& loop
 		这里刻意不解引用looper的任何成员:能走到这个分支本身就说明looper可能已经不是活对象
 		(CurrentLooper()是TLS里的遗留裸指针,looper.cpp对这种情况有专门警告),再读它的名字/线程id反而会踩已释放内存。
 		*/
-		static std::atomic<ULONGLONG> gSendAckNoSenderCount = 0;
-		static std::atomic<ULONGLONG> gSendAckNoSenderTick = 0;
+		static std::atomic<ULONGLONG> gSendAckNoSenderCount{ 0 };
+		static std::atomic<ULONGLONG> gSendAckNoSenderTick{ 0 };
 		auto total = ++gSendAckNoSenderCount;
 		auto tick = ShellTool::GetTickCount64();
 		auto last = gSendAckNoSenderTick.load();
@@ -1063,12 +1066,17 @@ void LooperImpl::sendMessageHelper(tagLoopMessageInternal& msg, LooperImpl& loop
 			slowWarned = true;
 			++looper.mLooperInternalData->mSendAckSlowCount;
 			++gSendAckSlowCountTotal;
+
+
 			/* handler只打指针不打名字,名字属于目标线程的共享数据,这里再读一次会引入新的竞争 */
-			LogW(TAG,"sendMessage wait ack too long=" FMT_LONGLONG "ms(used NOT blocked in OnMessage),msg=%d,handler=%p,targetThread=%u,slowTotal=" FMT_LONGLONG,
-				used, msg.mMsg,
-				msg.mHandler ? (void*)msg.mHandler.get() : nullptr,
-				(unsigned int)mThreadId,
-				(ULONGLONG)gSendAckSlowCountTotal);
+			if (msg.mMsg != BM_NULL)
+			{
+				LogW(TAG, "sendMessage wait ack too long=" FMT_LONGLONG "ms(used NOT blocked in OnMessage),msg=%d,handler=%p,targetThread=%u,slowTotal=" FMT_LONGLONG,
+					used, msg.mMsg,
+					msg.mHandler ? (void*)msg.mHandler.get() : nullptr,
+					(unsigned int)mThreadId,
+					(ULONGLONG)gSendAckSlowCountTotal);
+			}
 		}
 
 		if (0 == cmsTimeout)

@@ -297,9 +297,13 @@ vector<string> NetTool::GetMacs()
 	return items;
 }
 
-bool NetTool::MacExists(const string& mac)
+bool NetTool::macExists(const std::string& mac,vector<std::string> items)
 {
-	auto items = GetMacs();
+	if (items.empty())
+	{
+		items = GetMacs();
+	}
+
 	for (auto iter = items.begin(); iter != items.end(); ++iter)
 	{
 		auto& item = *iter;

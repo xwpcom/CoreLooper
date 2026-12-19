@@ -14,6 +14,15 @@ AUX_SOURCE_DIRECTORY(core/protocol/ctp/ctp.template SRC)
 
 add_library(corelooper ${SRC})
 target_link_libraries(corelooper pthread rt)
+#XiongWanPing(qoder) 2026.12.19
+#looperimpl.cpp里几个全局诊断计数器用std::atomic<ULONGLONG>,32位目标(mips/arm)上
+#8字节原子操作不是LL/SC内联的,要调libatomic的__atomic_load_8/__atomic_store_8/
+#__atomic_fetch_add_8,不补这一笔链接直接报undefined reference。
+#-Bstatic只把libatomic.a链进来,产物不出现NEEDED libatomic.so.1(设备rootfs里不一定有);
+#-Wl,-Bdynamic把模式还原回去,后面-tls等动态库不受影响
+if(_CONFIG_INGENIC OR _CONFIG_HI3516)
+	target_link_libraries(corelooper "-Wl,-Bstatic -latomic -Wl,-Bdynamic")
+endif()
 set_target_properties(corelooper PROPERTIES COMPILE_FLAGS "-std=c++11")
 
 SET(SRC_DIR ${PROJECT_SOURCE_DIR}/src)

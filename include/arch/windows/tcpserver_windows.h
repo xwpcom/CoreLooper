@@ -49,6 +49,19 @@ public:
 
 #ifdef _CONFIG_OPENSSL
 	static int InitSSL(const string& filePath);
+
+	/*
+	XiongWanPing(qoder) 2026.12.19
+	运行期热更新证书：只替换SSL_CTX，不做logger等一次性初始化，不用重启也不用重开监听端口。
+	新连接立刻用新证书，已建立的连接继续持有旧ctx直到断开。
+	*/
+	static int ReloadSSL(const string& filePath);
+
+	/*
+	只读解析pem或p12：取站点证书的CN和生效/到期时间(unix秒)，不改动SSL_Initor状态，失败返回-1。
+	*/
+	static int QuerySSLInfo(const string& filePath, string& cn, long long& notBeforeUnix, long long& notAfterUnix);
+
 	void EnableTls()
 	{
 		mUseTls = true;

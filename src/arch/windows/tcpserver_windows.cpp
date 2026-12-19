@@ -8,6 +8,10 @@
 
 #ifdef _CONFIG_OPENSSL
 #include "Util/SSLBox.h"
+#include <openssl/pem.h>
+#include <openssl/pkcs12.h>
+#include <openssl/x509.h>
+#include <openssl/asn1.h>
 using namespace toolkit;
 #endif
 
@@ -318,10 +322,28 @@ https://www.myssl.cn/tools/check-server-cert.html
 
 int TcpServer_Windows::InitSSL(const string& filePath)
 {
-	Logger::Instance().add(std::make_shared<ConsoleChannel>());
-	//Logger::Instance().add(std::make_shared<FileChannel>("FileChannel", ShellTool::GetAppPath() + "/log/"));
-	Logger::Instance().setWriter(std::make_shared<AsyncLogWriter>());
+	/*
+	XiongWanPing(qoder) 2026.12.19
+	原来logger初始化和证书加载混在一起，InitSSL被当成启动入口用。
+	热更新证书时不能再走它：Logger::Instance().add每次都会再挂一个ConsoleChannel，
+	setWriter每次重建AsyncLogWriter，reload几次日志就叠几层。
+	所以把一次性动作和证书动作分开，证书部分交给ReloadSSL。
+	*/
+	static bool s_loggerInited = false;
+	if (!s_loggerInited)
+	{
+		s_loggerInited = true;
+		Logger::Instance().add(std::make_shared<ConsoleChannel>());
+		//Logger::Instance().add(std::make_shared<FileChannel>("FileChannel", ShellTool::GetAppPath() + "/log/"));
+		Logger::Instance().setWriter(std::make_shared<AsyncLogWriter>());
+	}
 
+	return ReloadSSL(filePath);
+}
+
+int TcpServer_Windows::ReloadSSL(const string& filePath)
+{
+	//热更新只做证书替换，不动logger等进程级初始化
 	//加载证书，证书包含公钥和私钥
 	auto ok = SSL_Initor::Instance().loadCertificate(filePath.data());
 	//信任某个自签名证书
@@ -329,6 +351,110 @@ int TcpServer_Windows::InitSSL(const string& filePath)
 	//不忽略无效证书证书(例如自签名或过期证书)
 	SSL_Initor::Instance().ignoreInvalidCertificate(false);
 	return ok ? 0 : -1;
+}
+
+/*
+XiongWanPing(qoder) 2026.12.19
+只读解析pem或p12里的站点证书，拿CN和生效/到期时间，不改动SSL_Initor的任何状态。
+证书3个月一换，到期提醒、换证确认、挑最新一份证书都要用到这几个值。
+[iot.ini的ssl.jjyChina/ssl.xinyi用的就是p12，所以两种格式都得认]
+*/
+int TcpServer_Windows::QuerySSLInfo(const string& filePath, string& cn, long long& notBeforeUnix, long long& notAfterUnix)
+{
+	cn.clear();
+	notBeforeUnix = 0;
+	notAfterUnix = 0;
+
+	X509* cer = NULL;
+	{
+		BIO* bio = BIO_new_file(filePath.data(), "r");
+		if (!bio)
+		{
+			return -1;
+		}
+
+		//pem里第一张证书就是站点证书，前面的私钥块会被自动跳过
+		cer = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+		if (!cer)
+		{
+			//DER格式的证书再试一次，顺序和SSLUtil::loadPublicKey保持一致
+			BIO_reset(bio);
+			cer = d2i_X509_bio(bio, NULL);
+		}
+		BIO_free(bio);
+	}
+
+	if (!cer)
+	{
+		/*
+		按真正的PKCS12再试一次。后缀不作数：iot.ini里ssl.jjyChina/ssl.xinyi指向的.p12
+		其实多数就是改名的pem，框架那边也是先PEM再DER再PKCS12地按内容嗅探。
+		这里不能借道SSLUtil::loadPublicKey：它会把路径写进全局gP12FilePath，
+		那个全局是给makeSSLContext加载中间证书链用的，只读查询不该碰它。
+		*/
+		BIO* bio = BIO_new_file(filePath.data(), "r");
+		if (!bio)
+		{
+			return -1;
+		}
+
+		PKCS12* p12 = d2i_PKCS12_bio(bio, NULL);
+		BIO_free(bio);
+		if (!p12)
+		{
+			return -1;
+		}
+
+		EVP_PKEY* pkey = NULL;
+		//和InitSSL加载p12时一致，平台上的p12都是无密码的
+		PKCS12_parse(p12, "", &pkey, &cer, NULL);
+		PKCS12_free(p12);
+		if (pkey)
+		{
+			EVP_PKEY_free(pkey);
+		}
+		if (!cer)
+		{
+			return -1;
+		}
+	}
+
+	int ret = 0;
+	do
+	{
+		auto name = X509_get_subject_name(cer);
+		auto idx = X509_NAME_get_index_by_NID(name, NID_commonName, -1);
+		if (idx < 0)
+		{
+			ret = -1;
+			break;
+		}
+
+		unsigned char* utf8 = NULL;
+		auto len = ASN1_STRING_to_UTF8(&utf8, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, idx)));
+		if (len > 0 && utf8)
+		{
+			cn.assign((const char*)utf8, len);
+			OPENSSL_free(utf8);
+		}
+
+		//证书里的时间按UTC存，用_mkgmtime换算成unix秒
+		struct tm tmBefore;
+		memset(&tmBefore, 0, sizeof(tmBefore));
+		struct tm tmAfter;
+		memset(&tmAfter, 0, sizeof(tmAfter));
+		if (ASN1_TIME_to_tm(X509_get0_notBefore(cer), &tmBefore) != 1
+			|| ASN1_TIME_to_tm(X509_getm_notAfter(cer), &tmAfter) != 1)
+		{
+			ret = -1;
+			break;
+		}
+		notBeforeUnix = (long long)_mkgmtime(&tmBefore);
+		notAfterUnix = (long long)_mkgmtime(&tmAfter);
+	} while (0);
+
+	X509_free(cer);
+	return ret;
 }
 #endif
 

@@ -148,6 +148,12 @@ private:
 	static int findCertificate(SSL *ssl, int *ad, void *arg);
 
 private:
+	/*
+	XiongWanPing(qoder) 2026.12.19
+	证书热更新时，握手线程正在遍历_ctxs，reload线程同时在写它，原实现没有任何保护。
+	加锁后reload期间握手最多等几毫秒，换来的是不会踩到红黑树重排导致的崩溃。
+	*/
+	mutable std::recursive_mutex _mx;
 	std::shared_ptr<SSL_CTX> _ctx_empty[2];
 	map<string,std::shared_ptr<SSL_CTX> > _ctxs[2];
 	string _default_vhost[2];

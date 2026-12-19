@@ -491,7 +491,7 @@ public:
 		class MappingServer :public Handler
 		{
 		public:
-			std::atomic<int> mOverrideCount = 0;
+			std::atomic<int> mOverrideCount{ 0 };
 			shared_ptr<Handler> mLeaf;
 
 		protected:
