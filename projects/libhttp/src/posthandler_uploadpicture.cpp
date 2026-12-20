@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "PostHandler_UploadPicture.h"
+#include "libhttp/httptool.h"
 using namespace Bear::Core;
 namespace Bear {
 namespace Core {
@@ -7,6 +8,22 @@ namespace Net {
 namespace Http {
 
 static const char* TAG = "postHandler";
+
+//XiongWanPing(qoder) 2026.12.20
+//落盘参数非法时回给设备的应答:整段HTTP应答,和FileUploadManagerJJY::OnUploadFile同一定式
+static string BadParamAck()
+{
+	const char* body = "{\"error\":-1,\"desc\":\"bad param\"}";
+	return StringTool::Format(
+		"HTTP/1.1 200 ok\r\n"
+		"Content-Type: application/json; charset=UTF-8\r\n"
+		"Connection: close\r\n"
+		"Content-Length: %d\r\n\r\n"
+		"%s"
+		, (int)strlen(body)
+		, body
+	);
+}
 
 PostHandler_UploadPicture::PostHandler_UploadPicture()
 {
@@ -22,7 +39,17 @@ shared_ptr<HttpFormField> PostHandler_UploadPicture::CreateField(const string & 
 {
 	NameValue& param = mHeader->GetHeader().mUrlParams;
 	auto obj = make_shared<HttpFormField_File>();
-	string  folder = StringTool::Format("%s/pictures/%s", mWebConfig->mMediaRootPath.c_str(), param.GetString("uid").c_str());
+	//XiongWanPing(qoder) 2026.12.20 uid直接拼进目录,必须过白名单
+	//uid不合法时丢掉这张图,别让".."把文件写到media根外面
+	auto uid = param.GetString("uid");
+	if (!HttpTool::IsSafeName(uid))
+	{
+		LogW(TAG, "invalid uid[%s]", uid.c_str());
+		setAck(BadParamAck());
+		return make_shared<HttpFormField_Discard>();
+	}
+
+	string  folder = StringTool::Format("%s/pictures/%s", mWebConfig->mMediaRootPath.c_str(), uid.c_str());
 	obj->SetFolder(folder);
 	return obj;
 }
@@ -65,6 +92,18 @@ shared_ptr<HttpFormField> PostHandler_UploadFile::CreateField(const string& fiel
 	auto tag = params.GetString("tag");
 	auto uid = params.GetString("uid");
 
+	/*
+	XiongWanPing(qoder) 2026.12.20
+	除gxCsv外,uid都会拼进落盘目录,原来直接拼的话"uid=../../.."能把文件写到media根之外,
+	所以先过白名单。非法时返回丢弃型字段,不能return nullptr(BeginField会接着解引用)。
+	*/
+	if (tag != "gxCsv" && !HttpTool::IsSafeName(uid))
+	{
+		LogW(TAG, "invalid uid[%s],tag=[%s]", uid.c_str(), tag.c_str());
+		setAck(BadParamAck());
+		return make_shared<HttpFormField_Discard>();
+	}
+
 	if (tag == "cameraSnap")
 	{
 		obj->params().Set("tag", tag);
@@ -74,7 +113,8 @@ shared_ptr<HttpFormField> PostHandler_UploadFile::CreateField(const string& fiel
 		if (date.length() <  8)
 		{
 			LogW(TAG, "invalid date[%s]",date.c_str());
-			return nullptr;
+			setAck(BadParamAck());
+			return make_shared<HttpFormField_Discard>();
 		}
 
 		/*
@@ -97,6 +137,27 @@ shared_ptr<HttpFormField> PostHandler_UploadFile::CreateField(const string& fiel
 		);
 
 		auto fileName = params.GetString("fileName");
+		obj->SetFileName(fileName);
+	}
+	else if (tag == "jcamSnap")
+	{
+		/*
+		XiongWanPing(qoder) 2026.12.20
+		jcam设备上报抓拍:归档目录和文件名一律平台生成。
+		不采信设备传来的fileName(防穿越),也不采信设备时间
+		(有设备在2026年上报2028年的数据,会让按日期建立的目录跳档)。
+		落盘路径:<mediaRoot>/jcam/<uid>/yyyy-mm-dd/HHMMSS_mmm.jpg
+		*/
+		obj->params().Set("tag", tag);
+		obj->params().Set("uid", uid);
+
+		auto t = tagTimeMs::now();
+		folder = StringTool::Format("%s/jcam/%s/%04d-%02d-%02d"
+			, mWebConfig->mMediaRootPath.c_str()
+			, uid.c_str()
+			, t.year, t.month, t.day
+		);
+		auto fileName = StringTool::Format("%02d%02d%02d_%03d.jpg", t.hour, t.minute, t.second, t.ms);
 		obj->SetFileName(fileName);
 	}
 	else if (tag == "mcuLog")

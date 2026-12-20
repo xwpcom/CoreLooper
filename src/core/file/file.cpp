@@ -882,6 +882,32 @@ int File::GetFileSystemInfo(const char *path, DWORD& totalKB, DWORD& freeKB)
 	totalKB = 0;
 	freeKB = 0;
 #ifdef _MSC_VER
+	/*
+	XiongWanPing(qoder) 2026.12.20
+	这里原来在Windows下是空的,恒返回-1,凡是靠它做磁盘水位的逻辑在PC/ECS上都不生效。
+	path可以是任意已存在的目录,目录还没建出来时退回盘根查同一个分区。
+	*/
+	ULARGE_INTEGER availBytes = { 0 };
+	ULARGE_INTEGER totalBytes = { 0 };
+	ULARGE_INTEGER freeBytes = { 0 };
+	BOOL ok = GetDiskFreeSpaceExA(path, &availBytes, &totalBytes, &freeBytes);
+	if (!ok && path && ':' == path[1] && '\0' != path[0])
+	{
+		char root[4] = { path[0], ':', '/', 0 };
+		ok = GetDiskFreeSpaceExA(root, &availBytes, &totalBytes, &freeBytes);
+	}
+	if (ok && totalBytes.QuadPart > 0)
+	{
+		//出参是DWORD,盘大于4TB时KB会溢出,这时整体降到MB量纲,比值不变
+		ULONGLONG divisor = 1024;
+		if (totalBytes.QuadPart / divisor > 0xFFFFFFFFull)
+		{
+			divisor = 1024ull * 1024;
+		}
+		totalKB = (DWORD)(totalBytes.QuadPart / divisor);
+		freeKB = (DWORD)(availBytes.QuadPart / divisor);
+		ret = 0;
+	}
 #else
 
 #if defined _CONFIG_HI3516 && !defined _DEBUG

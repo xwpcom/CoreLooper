@@ -44,6 +44,18 @@ public:
 
 	static int Test();
 	static std::string  Mid(const std::string & sz, const std::string & after, const std::string & before);
+
+	/*
+	XiongWanPing(qoder) 2026.12.20
+	请求参数拼进落盘路径之前的白名单校验。
+	uid这类做目录名,必须严格:只允许字母数字下划线连字符,否则".."或"/"能把文件写到目标目录之外。
+	*/
+	static bool IsSafeName(const std::string& name, int maxLen = 32);
+
+	//对端可控的文件名/字段名会拼进落盘路径,这里按段清洗:
+	//保留正常的子目录(有上传依赖mFieldName带目录),但空段、"."、".."和以点开头的段一律丢掉,控制字符剔掉
+	//返回空表示这个名字不可用,调用方要自己兜底
+	static std::string SafeRelPath(const std::string& name, int maxLen = 128);
 };
 }
 }

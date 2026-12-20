@@ -852,6 +852,94 @@ bool HttpTool::is_valid_path(const std::string& path)
 	return true;
 }
 
+/*
+XiongWanPing(qoder) 2026.12.20
+目录名/uid白名单:字母数字加"_" "-",长度受限。
+空串算非法,因为拼出来的路径会少一层目录。
+*/
+bool HttpTool::IsSafeName(const string& name, int maxLen)
+{
+	if (name.empty())
+	{
+		return false;
+	}
+	if ((int)name.length() > maxLen)
+	{
+		return false;
+	}
+
+	for (auto c : name)
+	{
+		auto ok = (c >= 'a' && c <= 'z')
+			|| (c >= 'A' && c <= 'Z')
+			|| (c >= '0' && c <= '9')
+			|| c == '_'
+			|| c == '-'
+			;
+		if (!ok)
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/*
+按段清洗对端传来的文件名/字段名,规则见头文件注释。
+段内允许点和空格(设备上报的抓拍名带空格,如"2021-12-20 144203.jpg"),
+被丢掉的是空段、"."、".."和以点开头的段,所以拼出来的相对路径不会向上跳。
+*/
+string HttpTool::SafeRelPath(const string& name, int maxLen)
+{
+	string ret;
+	string seg;
+
+	auto flush = [&ret, &seg]()
+	{
+		//段内先剔控制字符,免得"\r\nx"这种变形混进文件名
+		string clean;
+		for (auto c : seg)
+		{
+			if ((unsigned char)c < 0x20 || (unsigned char)c == 0x7f)
+			{
+				continue;
+			}
+			clean += c;
+		}
+		seg.clear();
+
+		if (clean.empty() || clean[0] == '.')
+		{
+			return;//"."、".."、隐藏目录都在这一步被扔掉
+		}
+
+		if (!ret.empty())
+		{
+			ret += "/";
+		}
+		ret += clean;
+	};
+
+	for (auto c : name)
+	{
+		if (c == '/' || c == '\\')
+		{
+			flush();
+			continue;
+		}
+		seg += c;
+	}
+	flush();
+
+	if ((int)ret.length() > maxLen)
+	{
+		ret = ret.substr(0, maxLen);
+	}
+
+	return ret;
+}
+
 
 }
 }

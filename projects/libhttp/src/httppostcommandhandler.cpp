@@ -62,7 +62,13 @@ int HttpPostCommandHandler::BeginField(const string & fieldName, int rangeStart)
 	ASSERT(!mCurrentField);
 
 	mCurrentField = CreateField(fieldName);
-	ASSERT(mCurrentField);
+	//XiongWanPing(qoder) 2026.12.20 子类判定参数非法而返回空时,这里必须挡住,
+	//否则下面两行就是空指针解引用(ASSERT在release下不存在)
+	if (!mCurrentField)
+	{
+		LogW(TAG, "CreateField return null,field=[%s]", fieldName.c_str());
+		return -1;
+	}
 	mCurrentField->setHttpPostCommandHandler(this);
 
 	mCurrentField->InitField(mHeader, fieldName, rangeStart);
@@ -93,6 +99,18 @@ HttpFormField::eResult HttpPostCommandHandler::Input(ByteBuffer& inbox)
 	{
 		HttpFormField::eResult ret = mCurrentField->Input(inbox);
 		return ret;
+	}
+
+	//XiongWanPing(qoder) 2026.12.20
+	//multipart分支(mContentLength==0)走到这里说明BeginField把字段挡住了,
+	//补一个丢弃型字段把body消费到boundary,否则连接会一直卡在NeedMoreData
+	//简单body分支(mContentLength>0)不能补,它本来就靠空指针走下面的json处理
+	if (mContentLength == 0)
+	{
+		mCurrentField = make_shared<HttpFormField_Discard>();
+		mCurrentField->setHttpPostCommandHandler(this);
+		mCurrentField->InitField(mHeader, "");
+		return mCurrentField->Input(inbox);
 	}
 
 	{

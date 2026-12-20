@@ -2,6 +2,7 @@
 #include "httpformfield_file.h"
 #include "FileUploadManager.h"
 #include "httppostcommandhandler.h"
+#include "libhttp/httptool.h"
 
 using namespace Bear::Core;
 
@@ -67,15 +68,20 @@ int HttpFormField_File::Input(LPBYTE data, int dataLen)
 	{
 		//mFieldName中可能也带有子目录
 
-		string  fullFilePath;
-		if (!mFileName.empty())
+		/*
+		XiongWanPing(qoder) 2026.12.20
+		mFileName来自url参数,mFieldName来自multipart里的name="...",两者都由对端控制,
+		原来直接拼进路径,"..\\..\\x"就能写到folder之外。这里统一削成安全basename,
+		所有走本类的上传路由一起收口;削不出名字就退化成字段名不可用的固定名。
+		*/
+		string name = HttpTool::SafeRelPath(mFileName.empty() ? mFieldName : mFileName);
+		if (name.empty())
 		{
-			fullFilePath = mFolder + "/" + mFileName;
+			LogW(TAG, "unsafe file name,fallback to unnamed,fieldName=[%s],fileName=[%s]", mFieldName.c_str(), mFileName.c_str());
+			name = "unnamed";
 		}
-		else
-		{
-			fullFilePath = mFolder + "/" + mFieldName;
-		}
+
+		string  fullFilePath = mFolder + "/" + name;
 
 		File::CreateFolderForFile(fullFilePath.c_str());
 		mFilePath = fullFilePath;

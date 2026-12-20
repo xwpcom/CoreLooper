@@ -83,6 +83,22 @@ protected:
 	HttpPostCommandHandler* mHttpPostCommandHandler = nullptr;
 
 };
+
+/*
+XiongWanPing(qoder) 2026.12.20
+参数校验不通过时用它接管这段body:边界扫描仍走基类,数据直接丢掉,既不缓存也不落盘。
+以前遇到非法参数是"CreateField返回nullptr",而HttpPostCommandHandler::BeginField
+拿到空指针会ASSERT然后继续解引用,release下就是空指针崩溃,所以改成丢字段的空实现。
+*/
+class HttpFormField_Discard :public HttpFormField
+{
+protected:
+	int Input(LPBYTE data, int dataLen) override
+	{
+		return 0;
+	}
+};
+
 }
 }
 }

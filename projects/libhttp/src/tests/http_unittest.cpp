@@ -2,6 +2,7 @@
 #include "libhttp.inl"
 #include "libhttp/httpget.h"
 #include "libhttp/httppost.h"
+#include <fstream>//bench_throughput写结果文件用
 
 static const char* TAG = "Http";
 
@@ -888,6 +889,551 @@ public:
 		};
 
 		make_shared<MainLooper>()->StartRun();
+	}
+
+	/*
+	XiongWanPing(qoder) 2026.12.20
+	libhttp吞吐基准,三段依次跑:
+	1)串行上传:一张传完再传下一张,量单次请求耗时(含建连接)
+	2)并发上传:恒定N路在途,量服务端聚合吞吐(模拟设备集中上报)
+	3)串行下载:取web根目录下的静态文件,模拟小程序看图
+	上传走生产路由/uploadFile?tag=cameraSnap,落到mMediaRootPath/uid/yyyy-mm-dd/
+	结果写d:/test/httpbench/result.txt
+	局限:客户端和服务端在同机回环,不经过网卡,只代表libhttp自身的处理上限
+	*/
+	TEST_METHOD(bench_throughput)
+	{
+		const string baseDir = "d:/test/httpbench";
+		File::CreateFolderForFile((baseDir + "/www/x").c_str());
+		File::CreateFolderForFile((baseDir + "/media/x").c_str());
+
+		//服务端跑在独立looper,不和客户端抢同一条线程
+		class BenchServer :public Looper
+		{
+			SUPER(Looper);
+		public:
+			string mWebRoot;
+			string mMediaRoot;
+			int    mPort = 0;
+
+			void OnCreate()
+			{
+				__super::OnCreate();
+				SetObjectName("BenchServer");
+
+				auto config = make_shared<tagWebServerConfig>();
+				config->mWebRootFolder = mWebRoot;
+				config->mMediaRootPath = mMediaRoot;
+
+				auto svr = make_shared<HttpServer>();
+				svr->SetConfig(config);
+				AddChild(svr);
+				svr->StartServer(mPort);
+			}
+		};
+
+		class Bench :public MainLooperBase
+		{
+			SUPER(MainLooperBase);
+		public:
+			string mTag = "httpBench";
+			string mDir;
+			string mUploadFile;
+			shared_ptr<BenchServer> mSrv;
+			int    mPort = 18080;
+			long   mUploadBytes = 200 * 1024;
+			long   mDownloadBytes = 2 * 1024 * 1024;
+			int    mSeqTotal = 20;
+			int    mConcTotal = 60;
+			int    mConc = 20;
+
+			int    mSeq = 0;
+			int    mSent = 0;
+			int    mRecv = 0;
+			int    mInflight = 0;
+			int    mFail = 0;
+			ULONGLONG mTick = 0;
+			ULONGLONG mLatencySum = 0;
+			ULONGLONG mLatencyMax = 0;
+			string  mReport;
+
+			void OnCreate()
+			{
+				__super::OnCreate();
+
+				WriteBytes(mDir + "/src.jpg", mUploadBytes);
+				WriteBytes(mDir + "/www/bench.bin", mDownloadBytes);
+				mUploadFile = mDir + "/src.jpg";
+
+				mSrv = make_shared<BenchServer>();
+				mSrv->mWebRoot = mDir + "/www/";
+				mSrv->mMediaRoot = mDir + "/media/";
+				mSrv->mPort = mPort;
+				AddChild(mSrv);
+				mSrv->Start();
+
+				Append(StringTool::Format("libhttp吞吐基准 端口=%d 上传=%ldKB/张 下载=%ldKB/次 串行%d次 并发%d路x%d次\n"
+					, mPort, mUploadBytes / 1024, mDownloadBytes / 1024, mSeqTotal, mConc, mConcTotal));
+
+				//等服务端监听就绪
+				post([this]() {
+					mSeq = 0;
+					mTick = ShellTool::GetTickCount64();
+					StepSeqUpload();
+				}, 1000);
+
+				//兜底:任何一段卡住也要落盘退出,别把测试宿主挂死
+				post([this]() {
+					Append("timeout,benchmark unfinished\n");
+					ofstream ofs(mDir + "/result.txt");
+					ofs << mReport;
+					ofs.close();
+					Quit();
+				}, 60 * 1000);
+			}
+
+			//收尾要停掉服务端线程,否则进程不退出,vstest会一直挂着
+			void Quit()
+			{
+				mSrv->PostQuitMessage();
+				mSrv = nullptr;
+				PostQuitMessage();
+			}
+
+			//发起一次multipart上传,完成后回调error
+			void NewPost(int seq, std::function<void(int)> done)
+			{
+				auto obj = make_shared<HttpPost>();
+				AddChild(obj);
+				obj->SetServerPort("127.0.0.1", mPort);
+				obj->AddFile("file", mUploadFile);
+
+				auto t = tagTimeMs::now();
+				//cameraSnap要求date长度>=8,否则CreateField返回nullptr
+				auto url = StringTool::Format("/uploadFile?tag=cameraSnap&uid=BENCH&date=%04d%02d%02d&fileName=bench_%04d.jpg"
+					, t.year, t.month, t.day, seq);
+
+				obj->Start(url, [done](const string&, int error, const string&) {
+					done(error);
+				});
+			}
+
+			void StepSeqUpload()
+			{
+				if (mSeq >= mSeqTotal)
+				{
+					auto ms = ShellTool::GetTickCount64() - mTick;
+					Append(StringTool::Format("串行上传:%d张 失败%d 总用时%llu ms 平均%.1f ms/张 最大%llu ms 吞吐%.2f Mbps\n"
+						, mSeqTotal, mFail, ms
+						, mSeqTotal ? (double)mLatencySum / mSeqTotal : 0.0
+						, mLatencyMax
+						, Mbps((double)mUploadBytes * mSeqTotal, ms)));
+
+					mSent = 0;
+					mFail = 0;
+					mRecv = 0;
+					mInflight = 0;
+					mTick = ShellTool::GetTickCount64();
+					FillWindow();
+					return;
+				}
+
+				++mSeq;
+				auto t0 = ShellTool::GetTickCount64();
+				NewPost(mSeq, [this, t0](int error) {
+					auto ms = ShellTool::GetTickCount64() - t0;
+					if (error) ++mFail;
+					mLatencySum += ms;
+					mLatencyMax = MAX(mLatencyMax, ms);
+					StepSeqUpload();
+				});
+			}
+
+			//维持mConc路在途,直到发完mConcTotal次
+			void FillWindow()
+			{
+				while (mSent < mConcTotal && mInflight < mConc)
+				{
+					++mSent;
+					++mInflight;
+					NewPost(mSent, [this](int error) {
+						if (error) ++mFail;
+						--mInflight;
+						++mRecv;
+						if (mRecv >= mConcTotal)
+						{
+							auto ms = ShellTool::GetTickCount64() - mTick;
+							Append(StringTool::Format("并发上传:%d路x%d张 失败%d 总用时%llu ms %.1f 张/秒 吞吐%.2f Mbps\n"
+								, mConc, mConcTotal, mFail, ms
+								, ms ? mConcTotal * 1000.0 / ms : 0.0
+								, Mbps((double)mUploadBytes * mConcTotal, ms)));
+
+							mSeq = 0;
+							mLatencySum = 0;
+							mLatencyMax = 0;
+							mTick = ShellTool::GetTickCount64();
+							StepDownload();
+							return;
+						}
+						FillWindow();
+					});
+				}
+			}
+
+			void StepDownload()
+			{
+				if (mSeq >= mSeqTotal)
+				{
+					auto ms = ShellTool::GetTickCount64() - mTick;
+					Append(StringTool::Format("串行下载:%d次 总用时%llu ms 平均%.1f ms/次 最大%llu ms 吞吐%.2f Mbps\n"
+						, mSeqTotal, ms
+						, mSeqTotal ? (double)mLatencySum / mSeqTotal : 0.0
+						, mLatencyMax
+						, Mbps((double)mDownloadBytes * mSeqTotal, ms)));
+
+					Append("done\n");
+					ofstream ofs(mDir + "/result.txt");
+					ofs << mReport;
+					ofs.close();
+
+					Quit();
+					return;
+				}
+
+				++mSeq;
+				auto t0 = ShellTool::GetTickCount64();
+				auto obj = make_shared<HttpGet>();
+				AddChild(obj);
+				auto url = StringTool::Format("http://127.0.0.1:%d/bench.bin", mPort);
+				obj->Execute(url, mDir + "/dl.tmp", [this, t0](const string&, int error, ByteBuffer&) {
+					auto ms = ShellTool::GetTickCount64() - t0;
+					if (error) ++mFail;
+					mLatencySum += ms;
+					mLatencyMax = MAX(mLatencyMax, ms);
+					StepDownload();
+				});
+			}
+
+			static void WriteBytes(const string& path, long bytes)
+			{
+				FILE* f = fopen(path.c_str(), "wb");
+				if (!f)
+				{
+					return;
+				}
+				char buf[8192];
+				for (auto i = 0; i < (int)sizeof(buf); i++)
+				{
+					buf[i] = (char)(i * 7 + 13);
+				}
+				while (bytes > 0)
+				{
+					auto n = bytes > (long)sizeof(buf) ? (long)sizeof(buf) : bytes;
+					fwrite(buf, 1, (size_t)n, f);
+					bytes -= n;
+				}
+				fclose(f);
+			}
+
+			static double Mbps(double bytes, ULONGLONG ms)
+			{
+				if (ms == 0)
+				{
+					ms = 1;
+				}
+				return bytes * 8.0 / 1000000.0 / (ms / 1000.0);
+			}
+
+			void Append(const string& s)
+			{
+				LogW(mTag, "%s", s.c_str());
+				mReport += s;
+			}
+		};
+
+		auto obj = make_shared<Bench>();
+		obj->mDir = baseDir;
+		obj->StartRun();
+	}
+
+	/*
+	XiongWanPing(qoder) 2026.12.20
+	落盘命名的两个纯函数:uid白名单、文件名按段清洗
+	*/
+	TEST_METHOD(upload_name_helpers)
+	{
+		//uid要当目录名用,只能字母数字下划线连字符
+		Assert::IsTrue(HttpTool::IsSafeName("STL04427MEE"));
+		Assert::IsTrue(HttpTool::IsSafeName("a_b-c_1"));
+		Assert::IsFalse(HttpTool::IsSafeName(""));
+		Assert::IsFalse(HttpTool::IsSafeName("../x"));
+		Assert::IsFalse(HttpTool::IsSafeName("a/b"));
+		Assert::IsFalse(HttpTool::IsSafeName("a\\b"));
+		Assert::IsFalse(HttpTool::IsSafeName("a b"));
+		Assert::IsFalse(HttpTool::IsSafeName("a.exe"));
+		Assert::IsFalse(HttpTool::IsSafeName("uid=1"));
+		Assert::IsFalse(HttpTool::IsSafeName(string(33, 'a')));
+		Assert::IsTrue(HttpTool::IsSafeName(string(32, 'a')));
+
+		//对端可控的文件名/字段名:空段、"."、".."、隐藏段一律丢掉,正常子目录保留
+		Assert::AreEqual(string("evil.jpg"), HttpTool::SafeRelPath("../../../../evil.jpg"));
+		Assert::AreEqual(string("b.jpg"), HttpTool::SafeRelPath("..\\..\\b.jpg"));
+		Assert::AreEqual(string("a/b.jpg"), HttpTool::SafeRelPath("a/./b.jpg"));
+		Assert::AreEqual(string("x/2026-12-20/y.jpg"), HttpTool::SafeRelPath("/x/2026-12-20/y.jpg"));
+		Assert::AreEqual(string("2021-12-20 144203.jpg"), HttpTool::SafeRelPath("2021-12-20 144203.jpg"));
+		Assert::AreEqual(string("media/a.jpg"), HttpTool::SafeRelPath("media/.git/../a.jpg"));
+		Assert::AreEqual(string("a"), HttpTool::SafeRelPath("..\\..\\a"));
+		Assert::AreEqual(string(""), HttpTool::SafeRelPath(""));
+		Assert::AreEqual(string(""), HttpTool::SafeRelPath("../.."));
+		Assert::AreEqual(string(""), HttpTool::SafeRelPath("..."));
+		Assert::AreEqual(string(""), HttpTool::SafeRelPath("////"));
+		//控制字符和变形分隔符不能在段内漏过去
+		Assert::AreEqual(string("ab.jpg"), HttpTool::SafeRelPath("a\x01""b.jpg"));
+		Assert::AreEqual(string("x"), HttpTool::SafeRelPath("\r\nx"));
+		Assert::AreEqual(string("a/b"), HttpTool::SafeRelPath("a\\b"));
+		//分隔符只当目录边界,段里的"..$"被丢掉后不会向上跳
+		Assert::AreEqual(string("a/b"), HttpTool::SafeRelPath("a/../../b"));
+		//超长截断,别拿它去撑爆后面的缓冲区
+		Assert::AreEqual((size_t)128, HttpTool::SafeRelPath(string(200, 'a')).length());
+	}
+
+	/*
+	XiongWanPing(qoder) 2026.12.20
+	/uploadFile落盘路径的安全用例,三步依次跑:
+	1)tag=jcamSnap:目录和文件名都由服务端生成,设备传的fileName要无效
+	2)tag=cameraSnap:url参数fileName带"../../../../evil.jpg",要削成basename并留在本目录内
+	3)uid带"../":CreateField要直接拒,回bad param,media外面不落任何东西
+	现场(每条落盘路径、应答)写d:/test/httpguard/result.txt,失败时不用重跑
+	*/
+	TEST_METHOD(upload_path_guard)
+	{
+		const string baseDir = "d:/test/httpguard";
+		File::CreateFolderForFile((baseDir + "/www/x").c_str());
+
+		class GuardServer :public Looper
+		{
+			SUPER(Looper);
+		public:
+			string mWebRoot;
+			string mMediaRoot;
+			int    mPort = 0;
+
+			void OnCreate()
+			{
+				__super::OnCreate();
+				SetObjectName("GuardServer");
+
+				auto config = make_shared<tagWebServerConfig>();
+				config->mWebRootFolder = mWebRoot;
+				config->mMediaRootPath = mMediaRoot;
+
+				auto svr = make_shared<HttpServer>();
+				svr->SetConfig(config);
+				AddChild(svr);
+				svr->StartServer(mPort);
+			}
+		};
+
+		class Guard :public MainLooperBase
+		{
+			SUPER(MainLooperBase);
+		public:
+			string mTag = "httpGuard";
+			string mDir;
+			shared_ptr<GuardServer> mSrv;
+			int    mPort = 18082;
+			long   mUploadBytes = 200 * 1024;
+			string mReport;
+			string mBadUidAck;
+			bool   mAllPass = true;
+			bool   mChecked = false;
+			bool   mFinished = false;
+
+			void OnCreate()
+			{
+				__super::OnCreate();
+
+				//上一轮的落盘要清干净,否则FileExists会被旧文件骗到
+				File::DeleteFolder((mDir + "/media").c_str(), true);
+				File::CreateFolderForFile(mDir + "/media/x");
+				WriteBytes(mDir + "/src.jpg", mUploadBytes);
+
+				//本轮结果从零开始写,Append之后都是追加
+				ofstream ofs(mDir + "/result.txt");
+				ofs.close();
+
+				mSrv = make_shared<GuardServer>();
+				mSrv->mWebRoot = mDir + "/www/";
+				mSrv->mMediaRoot = mDir + "/media/";
+				mSrv->mPort = mPort;
+				AddChild(mSrv);
+				mSrv->Start();
+
+				post([this]() {
+					Upload("/uploadFile?tag=jcamSnap&uid=GUARD001&fileName=../../../../evil.jpg"
+						, [this](int error, const string& ack) {
+							Append(StringTool::Format("case1 error=%d ack=[%s]\n", error, ack.c_str()));
+							TraversalCase();
+						});
+				}, 1000);
+
+				post([this]() {
+					Append("timeout,guard cases unfinished\n");
+					Finish();
+				}, 60 * 1000);
+			}
+
+			void TraversalCase()
+			{
+				Upload("/uploadFile?tag=cameraSnap&uid=GUARD001&date=20261220&fileName=../../../../evil.jpg"
+					, [this](int error, const string& ack) {
+						Append(StringTool::Format("case2 error=%d ack=[%s]\n", error, ack.c_str()));
+						BadUidCase();
+					});
+			}
+
+			void BadUidCase()
+			{
+				Upload("/uploadFile?tag=cameraSnap&uid=../../escape&date=20261220&fileName=x.jpg"
+					, [this](int error, const string& ack) {
+						mBadUidAck = ack;
+						Append(StringTool::Format("case3 error=%d ack=[%s]\n", error, ack.c_str()));
+						Check();
+					});
+			}
+
+			void Upload(const string& url, std::function<void(int, const string&)> done)
+			{
+				auto obj = make_shared<HttpPost>();
+				AddChild(obj);
+				obj->SetServerPort("127.0.0.1", mPort);
+				obj->AddFile("file", mDir + "/src.jpg");
+				obj->Start(url, [done](const string&, int error, const string& ack) {
+					done(error, ack);
+				});
+			}
+
+			void Check()
+			{
+				mChecked = true;
+				auto t = tagTimeMs::now();
+				auto jcamFolder = StringTool::Format("%s/media/jcam/GUARD001/%04d-%02d-%02d"
+					, mDir.c_str(), t.year, t.month, t.day);
+				string jcamName;
+				auto n = CountFiles(jcamFolder, jcamName);
+				Append(StringTool::Format("case1 jcamFolder=[%s] files=%d name=[%s] len=%zd\n", jcamFolder.c_str(), n, jcamName.c_str(), File::Length(jcamFolder + "/" + jcamName)));
+				//目录和文件名由服务端生成,设备传的fileName要无效
+				Expect(n == 1, "jcamSnap在media/jcam/uid/yyyy-mm-dd下落1张图");
+				Expect(File::Length(jcamFolder + "/" + jcamName) == (size_t)mUploadBytes, "jcam落盘大小和上传一致");
+				Expect(jcamName != "evil.jpg" && jcamName.find("..") == string::npos, "jcam文件名由服务端生成,不采信设备");
+
+				auto snapFile = StringTool::Format("%s/media/GUARD001/2026-12-20/evil.jpg", mDir.c_str());
+				Append(StringTool::Format("case2 snapFile=[%s] exists=%d\n", snapFile.c_str(), File::FileExists(snapFile) ? 1 : 0));
+				//穿越的fileName要削成basename,并且留在自己的日期目录里
+				Expect(File::FileExists(snapFile), "穿越的fileName削成basename后落在原目录内");
+				Expect(!File::FileExists(mDir + "/media/evil.jpg"), "不能写到media根");
+				Expect(!File::FileExists("d:/evil.jpg"), "不能写到media之外");
+
+				//非法uid:回错误应答,media内外都不落东西
+				Expect(mBadUidAck.find("bad param") != string::npos, "非法uid回bad param应答");
+				Expect(!File::PathIsDirectory(mDir + "/media/escape"), "非法uid不能在media下建目录");
+				Expect(!File::PathIsDirectory("d:/escape"), "非法uid不能穿越出media");
+
+				Append("done\n");
+				Finish();
+			}
+
+			//断言不能在looper线程里做,失败会直接把测试宿主进程打崩;
+			//这里只记结果,真正的Assert放回TEST_METHOD收尾
+			void Expect(bool ok, const char* what)
+			{
+				if (!ok)
+				{
+					mAllPass = false;
+				}
+				Append(StringTool::Format("  %s %s\n", ok ? "PASS" : "FAIL", what));
+			}
+
+			void Finish()
+			{
+				if (mFinished)
+				{
+					return;
+				}
+				mFinished = true;
+
+				if (!mChecked)
+				{
+					mAllPass = false;
+				}
+
+				mSrv->PostQuitMessage();
+				mSrv = nullptr;
+				PostQuitMessage();
+			}
+
+			static int CountFiles(const string& folder, string& firstName)
+			{
+				FileFinder finder;
+				int n = 0;
+				//FindNextFile返回FALSE时当前项(最后一项)仍要处理,不能break
+				BOOL ok = finder.FindFile(folder);
+				while (ok)
+				{
+					ok = finder.FindNextFile();
+					if (finder.IsDots() || finder.IsDirectory())
+					{
+						continue;
+					}
+					++n;
+					if (1 == n)
+					{
+						firstName = finder.GetFileName();
+					}
+				}
+				finder.Close();
+				return n;
+			}
+
+			static void WriteBytes(const string& path, long bytes)
+			{
+				FILE* f = fopen(path.c_str(), "wb");
+				if (!f)
+				{
+					return;
+				}
+				char buf[8192];
+				for (auto i = 0; i < (int)sizeof(buf); i++)
+				{
+					buf[i] = (char)(i * 7 + 13);
+				}
+				while (bytes > 0)
+				{
+					auto n = bytes > (long)sizeof(buf) ? (long)sizeof(buf) : bytes;
+					fwrite(buf, 1, (size_t)n, f);
+					bytes -= n;
+				}
+				fclose(f);
+			}
+
+			void Append(const string& s)
+			{
+				LogW(mTag, "%s", s.c_str());
+				mReport += s;
+
+				//边跑边落盘,进程被崩掉也留得住现场
+				ofstream ofs(mDir + "/result.txt", std::ios::app);
+				ofs << s;
+				ofs.close();
+			}
+		};
+
+		auto obj = make_shared<Guard>();
+		obj->mDir = baseDir;
+		obj->StartRun();
+
+		Assert::IsTrue(obj->mChecked, L"三条用例要跑完,不能超时");
+		Assert::IsTrue(obj->mAllPass, L"落盘路径安全用例有失败项,详见d:/test/httpguard/result.txt");
 	}
 };
 
