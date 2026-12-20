@@ -284,6 +284,96 @@ int MySql::GetBin(const char* pszSQL, LPBYTE pData, ULONG cbData)
 	return -1;
 }
 
+//XiongWanPing(qoder) 2026.12.20
+//防注入:P1 连接存在时用mysql_real_escape_string,它依赖连接的字符集,所以必须用成员函数而不是自由函数
+//本工程连接固定utf8(见Connect里的MYSQL_SET_CHARSET_NAME和INIT_COMMAND),不存在GBK系多字节转义绕过问题
+//未连接时退化为本机保守转义,保证任何情况下返回的串都不含未转义的引号/反斜杠
+bool MySql::Escape(const string& raw, string& escaped)
+{
+	escaped.clear();
+
+	if (m_pMySql)
+	{
+		//最坏情况每个字符都要转义,再加1字节余量
+		escaped.resize(raw.size() * 2 + 1);
+		unsigned long nc = mysql_real_escape_string(m_pMySql, &escaped[0], raw.c_str(), (unsigned long)raw.size());
+		escaped.resize(nc);
+		return TRUE;
+	}
+
+	escaped.reserve(raw.size() * 2 + 1);
+	for (size_t i = 0; i < raw.size(); i++)
+	{
+		unsigned char c = (unsigned char)raw[i];
+		switch (c)
+		{
+		case '\'':
+		case '"':
+		case '\\':
+		case '`':
+			escaped += '\\';
+			escaped += (char)c;
+			break;
+		case '\n':
+			escaped += "\\n";
+			break;
+		case '\r':
+			escaped += "\\r";
+			break;
+		case '\t':
+			escaped += "\\t";
+			break;
+		default:
+			//\0和不可打印控制字符直接丢弃,避免截断语句
+			if (c < 0x20)
+			{
+				break;
+			}
+			escaped += (char)c;
+			break;
+		}
+	}
+
+	return FALSE;
+}
+
+//防注入:P1 返回带单引号的SQL字面量,用于替换 StringTool::Format 里的 "'%s'" + x.c_str()
+string MySql::EscapeQuote(const string& raw)
+{
+	string body;
+	Escape(raw, body);
+
+	string out;
+	out.reserve(body.size() + 3);
+	out += "'";
+	out += body;
+	out += "'";
+	return out;
+}
+
+//防注入:P3 标识符(表名/列名)在mysql里不能用占位符参数化,只能白名单校验
+//这里只放行 [A-Za-z_][A-Za-z0-9_]* ,足以覆盖本工程全部表名/列名,同时挡住引号、空格、注释符和多重限定名
+bool MySql::IsSafeIdent(const string& name, int maxLen)
+{
+	size_t len = name.size();
+	if (len == 0 || (maxLen > 0 && len > (size_t)maxLen))
+	{
+		return FALSE;
+	}
+
+	for (size_t i = 0; i < len; i++)
+	{
+		unsigned char c = (unsigned char)name[i];
+		bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c == '_') || (i > 0 && c >= '0' && c <= '9');
+		if (!ok)
+		{
+			return FALSE;
+		}
+	}
+
+	return TRUE;
+}
+
 //返回当前安装的mysql版本
 CString MySql::GetMySQLVersion()
 {
