@@ -42,6 +42,11 @@ public:
 	static IniFile *mIni;
 
 	void DelayCloseDialog(int ms=500);
+
+	//XiongWanPing 2026.12.21 独立浮窗pane建窗时用:Create会走Init->LoadWindowPos,注册表里没那段
+	//存档时它直接SW_SHOWMAXIMIZED,主窗口还没露面桌面上就先闪一块。建窗期间先关掉位置还原,
+	//建完再按SW_HIDE把存档几何读回来(有存档才读),显示时机留给调用方
+	BOOL CreateHidden(UINT idd, CWnd* pParent = nullptr);
 	void EnableAutoSavePosition()
 	{
 		ASSERT(mSection != "BasePage");

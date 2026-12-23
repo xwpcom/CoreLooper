@@ -101,6 +101,34 @@ int BasePage::Init()
 	return 0;
 }
 
+//XiongWanPing 2026.12.21 见头文件注释:建窗期间关掉位置还原,避免LoadWindowPos把窗口直接Show出来
+BOOL BasePage::CreateHidden(UINT idd, CWnd* pParent)
+{
+	USES_CONVERSION;
+	auto keep = mSaveAndStoreWindowsPosition;
+	mSaveAndStoreWindowsPosition = false;
+	auto ret = Create(idd, pParent);
+	mSaveAndStoreWindowsPosition = keep;
+
+	//只有本来就开了位置存档的窗口才需要还原几何,否则等于给它塞一份别人的存档
+	if (ret && keep && m_hWnd)
+	{
+		unsigned char* pData = nullptr;
+		UINT nRead = 0;
+		WINDOWPLACEMENT wp = { sizeof(wp) };
+		if (AfxGetApp()->GetProfileBinary(_T("Settings"), A2T(mSection.c_str()), &pData, &nRead)
+			&& pData && nRead == sizeof(wp))
+		{
+			memcpy(&wp, pData, nRead);
+			wp.showCmd = SW_HIDE;//几何要,显隐不要:露面交给revealPaneOnPage/OnShowWindow
+			VERIFY(::SetWindowPlacement(m_hWnd, &wp));
+		}
+		delete pData;
+	}
+
+	return ret;
+}
+
 void BasePage::OnTimer(UINT_PTR id)
 {
 	switch (id)

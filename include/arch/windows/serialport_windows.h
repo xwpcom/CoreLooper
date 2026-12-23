@@ -39,6 +39,9 @@ public:
 	virtual int Open();
 	virtual int Connect(Bundle& info);//bundle中传送连接所需的信息，比如ip,port,p2p id等
 	virtual void Close();
+	//XiongWanPing 2026.12.21 未决收发的收尾宽限期(毫秒),默认3000,传0按默认值处理;
+	//宽限期内完成包回来就正常关,超时才交给工作线程做purge+close兜底
+	static void SetCloseGraceMs(DWORD ms);
 	virtual int Send(LPVOID data, int dataLen);
 	virtual int Receive(LPVOID buf, int bufLen);
 	bool IsOpen()const

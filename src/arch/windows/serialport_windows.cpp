@@ -9,10 +9,29 @@ namespace Core {
 using namespace FileSystem;
 static const char* TAG = "SerialPort";
 
+//XiongWanPing 2026.12.21 收尾宽限期:未决收发在这个窗口内自己回来就走正常路径,超时才交给工作线程。
+//原来固定1s,CH343这类驱动拔线后回收完成包本来就慢,1s到点就开工兜底线程,把还能自愈的机会用光了
+static DWORD gCloseGraceMs = 3000;
+
+void SerialPort_Windows::SetCloseGraceMs(DWORD ms)
+{
+	gCloseGraceMs = ms ? ms : 3000;
+}
+
 //PTP_SIMPLE_CALLBACK约定是__stdcall,lambda(__cdecl)不能直接转
 static VOID __stdcall CloseHandleOnWorker(PTP_CALLBACK_INSTANCE, PVOID ctx)
 {
-	CloseHandle((HANDLE)ctx);
+	auto h = (HANDLE)ctx;
+
+	//XiongWanPing 2026.12.21 交过来的时候驱动上还挂着未决IRP,直接CloseHandle会把这条线程钉进
+	//驱动的cleanup等IRP返回;线程出不来,进程就永远停在终止中,任务管理器也杀不掉。
+	//先CancelIoEx(纯投递不阻塞)把取消请求排进驱动,再SetCommMask(0)停事件等待、
+	//PurgeComm(RXABORT/TXABORT)让在途收发以ERROR_IO_CANCELED落地,驱动的cleanup就没有旧账要收,
+	//这条工作线程关完句柄就能退出。实测CH343健康态:三个调用都0ms,读立即canceled,CloseHandle 15ms
+	CancelIoEx(h, nullptr);
+	SetCommMask(h, 0);
+	PurgeComm(h, PURGE_RXABORT | PURGE_RXCLEAR | PURGE_TXABORT | PURGE_TXCLEAR);
+	CloseHandle(h);
 }
 
 SerialPort_Windows::SerialPort_Windows()
@@ -304,8 +323,8 @@ void SerialPort_Windows::Close()
 		mFile = INVALID_HANDLE_VALUE;
 		needFireEvent = true;
 
-		//给驱动1秒归还完成包,超时走线程池兜底
-		mCloseDeadlineTick = GetTickCount64() + 1000;
+		//给驱动gCloseGraceMs(默认3s)归还完成包,超时走线程池兜底
+		mCloseDeadlineTick = GetTickCount64() + gCloseGraceMs;
 		SetTimer(mTimer_close, 200);
 	}
 
@@ -510,7 +529,10 @@ int SerialPort_Windows::OnRecv(IoContext *context, DWORD bytes)
 			++idx;
 			//DV("[%04d].error=%d", idx,error);
 		}
-		if (error != ERROR_SUCCESS && error != ERROR_IO_PENDING && error!= WAIT_TIMEOUT)
+		//995只会由我们自己发的CancelIoEx/PurgeComm带出来(改波特率前排空在途读就会触发),
+		//不是设备故障:顺手Close会把口真的关掉,让改速率变成断线;跳过它,由下面的续读补回来
+		if (error != ERROR_SUCCESS && error != ERROR_IO_PENDING && error!= WAIT_TIMEOUT
+			&& ERROR_OPERATION_ABORTED != error)
 		{
 			Close();
 		}
@@ -684,26 +706,57 @@ void SerialPort_Windows::GetDevices(vector<tagSerialPort>& items)
 
 int SerialPort_Windows::SetBaudRate(int rate)
 {
-	mBaudRate = rate;
-	if (mFile != INVALID_HANDLE_VALUE)
+	if (mFile == INVALID_HANDLE_VALUE)
 	{
-		DCB dcb = { 0 };
-		dcb.DCBlength = sizeof(dcb);
-		auto ok = GetCommState(mFile, &dcb);
-
-		//SetCommMask(mFile, EV_CTS | EV_DSR|0xFFFF);
-
-		dcb.BaudRate = mBaudRate;// mBaudRate;// 9600; 
-		dcb.ByteSize = 8;//8; 
-		dcb.Parity = NOPARITY;
-		dcb.StopBits = ONESTOPBIT;
-		dcb.fBinary = TRUE;
-		dcb.fParity = FALSE;
-
-		ok &= SetCommState(mFile, &dcb);
-		int x = 0;
+		//还没建句柄,先记下目标速率,OnCreate打开时按这个值配口
+		mBaudRate = rate;
+		return 0;
 	}
 
+	//XiongWanPing 2026.12.22 原来是无条件GetCommState+SetCommState:下拉框重复选同一个值、
+	//keep-open定时器重开都会再打一遍控制IRP,而CH343这类驱动在流式收发中重配正是卡死高发点,
+	//所以先问驱动现在是多少,已经是目标速率就不再发
+	DCB dcb = { 0 };
+	dcb.DCBlength = sizeof(dcb);
+	if (!GetCommState(mFile, &dcb))
+	{
+		//拿不到当前dcb时dcb还是全0,照样SetCommState会把口配成无效值(和OnCreate同一处理),
+		//这里宁可维持原状并返回失败,让调用方知道速率没改上
+		LogW(TAG, "SetBaudRate(%d) skipped,GetCommState fail,err=%d,device=%s", rate, GetLastError(), mDeviceName.c_str());
+		return -1;
+	}
+
+	if ((int)dcb.BaudRate == rate)
+	{
+		mBaudRate = rate;
+		return 0;
+	}
+
+	//XiongWanPing 2026.12.22 重配之前先把在途收发作废:驱动上挂着流式bulk-IN时处理控制IRP最容易
+	//不应答,一旦不应答,下面这次SetCommState就把looper钉死在内核里,连带整个进程杀不掉。
+	//CancelIoEx纯投递不阻塞,PurgeComm(RXABORT)让在途读以ERROR_IO_CANCELED落地;
+	//代价是丢掉缓冲里未读的字节——本来就在改速率,那些按旧速率收到的字节也没意义了。
+	//作废的读会在SetBaudRate返回之后由IOCP派发进OnRecv,那里认995并自动续读
+	CancelIoEx(mFile, nullptr);
+	PurgeComm(mFile, PURGE_RXABORT | PURGE_RXCLEAR | PURGE_TXABORT | PURGE_TXCLEAR);
+
+	//只按需要改的字段填,其余(流控、缓冲)沿用驱动现有配置:和OnCreate保持同一套写法
+	dcb.BaudRate = rate;
+	dcb.ByteSize = 8;
+	dcb.Parity = NOPARITY;
+	dcb.StopBits = ONESTOPBIT;
+	dcb.fBinary = TRUE;
+	dcb.fParity = FALSE;
+
+	if (!SetCommState(mFile, &dcb))
+	{
+		//部分虚拟串口会拒绝参数,不当硬失败只记日志
+		LogW(TAG, "SetBaudRate(%d) fail,err=%d,device=%s", rate, GetLastError(), mDeviceName.c_str());
+		return -1;
+	}
+
+	//改失败不更新mBaudRate:否则下一次同样的请求会被上面那道去抖挡掉,再也没机会重试
+	mBaudRate = rate;
 	return 0;
 }
 
