@@ -930,24 +930,11 @@ LRESULT LooperImpl::sendMessage(shared_ptr<Handler> handler, UINT msg, WPARAM wp
 	}
 
 	/*
-	XiongWanPing(qoder) 2026.12.17
-	下面的跨线程告警原来写成 #if defined MSC_VER,少一个下划线,宏永远未定义,
-	整段死锁提示在Release里从未生效过(R-09)。
-	修正宏之后不能直接ASSERT/return 0:从非looper线程调用sendMessage本身是被支持的
-	(内部会临时构造stack looper),真正会死锁的只是"win32线程与本looper互相同步对发"这一种。
-	所以本轮只观测不改行为,先统计出真实误用面,再决定是否拦截。
+	XiongWanPing(qoder) 2026.12.17 加限频计数, 2026.12.24 换成断言
+	原来这段写成 #if defined MSC_VER,宏永远未定义,提示从未生效(R-09)。
+	误用面量清楚了就不留观测:断言在 sendMessageHelper 入口,按 mIsStackLooper 判定,
+	这样TLS池借出的缓存looper(上面 CurrentLooper() 那条分支)也一起覆盖。
 	*/
-	static std::atomic<ULONGLONG> gStackLooperSendCount{ 0 };
-	++gStackLooperSendCount;
-	if (shouldLogChannelDiag(mLooperInternalData.get()))
-	{
-#ifndef _MSC_VER
-		LogW(TAG,"sendMessage from non-looper thread(need stack looper),msg=%d,"
-			"do NOT let the target looper send back to this win32 thread or it deadlocks,use postMessage instead,total=" FMT_LONGLONG,
-			msg, (ULONGLONG)gStackLooperSendCount);
-#endif
-	}
-
 	_StackLooperSendMessage(loopMsg);
 	return ack->mDone.load() ? ack->mAck : 0;
 }
@@ -961,6 +948,19 @@ void LooperImpl::sendMessageHelper(tagLoopMessageInternal& msg, LooperImpl& loop
 		ASSERT(FALSE);
 		return;
 	}
+
+	/*
+	XiongWanPing(qoder) 2026.12.24
+	发送侧是stack looper,说明调用方根本不是looper线程(MFC的UI线程就是这种),
+	或者只是从TLS池里借了个临时looper。这种等待是框架里唯一"阻塞且不派发"的现场:
+	临时队列上没有任何handler,SingleStep排不到外来消息,所以目标looper一旦同步发回本线程,
+	环就解不开。真looper线程没这个问题,它在等应答期间照样派发自己队列,环自己塌掉。
+	规则:win32线程不得同步等looper的应答,要结果就用postMessage/postRunnable加回调;
+	等Event是同一个洞的另一种写法,同样禁止。
+	现在全仓还没有looper同步发回win32线程的路径(只有::PostMessage,见iotmainlooper.cpp:1119
+	和mfcmainlooper.cpp:42),所以命中这条的暂时只是冻界面;UI线程挂上同步端点之后就是死锁。
+	*/
+	ASSERT(!looper.mLooperInternalData->mIsStackLooper);
 
 	/*
 	记录发送方looper,dispatchMessage应答时要唤醒它(发送方此刻可能正阻塞在自己的getMessage里,
@@ -1022,10 +1022,12 @@ void LooperImpl::sendMessageHelper(tagLoopMessageInternal& msg, LooperImpl& loop
 	XiongWanPing(qoder) 2026.12.17
 	原来的 while(!*msg.mDone) looper.SingleStep(); 没有任何退出条件:
 	目标handler把这条消息投递回自己(或级联对发)时会永久挂死,且现场看不出原因(R-11)。
-	超时上限默认关闭(见gSendAckTimeoutMs=0),原因是框架内部有多处sendMessage传的是发送方
-	栈上或对象自身的指针(BM_CHILD_DTOR传this、BM_ADD_CHILD传&child、BM_FIND_OBJECT/BM_GET_CHILD
-	传&info、BM_POST_RUNNABLE传info.get()...),一旦超时放弃等待,发送方栈帧析构后对端再读就是野指针,
+	超时上限默认关闭(见gSendAckTimeoutMs=0),原因是仍有多处sendMessage传的是发送方
+	栈上或对象自身的指针(BM_FIND_OBJECT/BM_GET_CHILD传&info、BM_SEND_RUNNABLE_FUNCTIONAL传&fn、
+	BM_POST_RUNNABLE传info.get()...),一旦超时放弃等待,发送方栈帧析构后对端再读就是野指针,
 	这个风险比死等更难查。所以本轮只观测(慢应答告警),放弃等待留给app显式开启。
+	XiongWanPing(qoder) 2026.12.24:BM_ADD_CHILD换成自带保活信封的postMessage,
+	BM_CHILD_DTOR和BM_REMOVE_CHILD_WEAKREF换成只带token的postMessage,这三条已经不在名单里了。
 	*/
 	const UINT cmsTimeout = gSendAckTimeoutMs;
 	ULONGLONG tickStart = ShellTool::GetTickCount64();

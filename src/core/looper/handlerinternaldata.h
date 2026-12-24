@@ -57,6 +57,16 @@ struct tagHandlerInternalData
 	shared_ptr<Looper> GetLooper()const;
 	void SetLooper(shared_ptr<Looper> looper);
 
+	/*
+	XiongWanPing(qoder) 2026.12.24
+	跨线程AddChild的"先绑定,后注册":检查与写入放在gInternalDataCS里完成,
+	和AddChildHelper里的绑定用的是同一把锁,免得两个线程各绑一个looper(后写覆盖前写)。
+	只接受全新的普通child(非looper、未Create、未绑定、没在排队),否则返回false,由调用方按原样排队注册。
+	*/
+	bool TryPreBind(shared_ptr<Looper> parentLooper, DWORD threadId);
+	//撤销TryPreBind的效果,仅在mBindPending还置着的时候动手(说明这段绑定是本次AddChild留下的)
+	void UndoPreBind();
+
 	shared_ptr<Looper> mLooper;//仅在Create成功之后才有效，否则为nullptr;只能经由GetLooper/SetLooper访问
 	mutable CriticalSection mLooperCS;//保护mLooper,粒度比全局gInternalDataCS细,避免热路径send/post互相串行
 	Handler* mHandler = nullptr;
@@ -90,6 +100,15 @@ struct tagHandlerInternalData
 	其余位域只在handler自己的looper线程内使用,保持位域以省内存。
 	*/
 	std::atomic<bool> mCreated;// = false;//c++11不支持,c++20才支持
+	/*
+	XiongWanPing(qoder) 2026.12.24
+	"注册在路上"标志:跨线程AddChild已经把child绑到parent的looper并把BM_ADD_CHILD排进队列,
+	但OnCreate还没跑(mCreated仍为false)。这段窗口里消息通道就该可用:
+	后续消息和BM_CREATE排在同一条队列上,FIFO保证派发顺序是先注册后消息。
+	由调用线程置位,由looper线程在BM_CREATE里清零;AddChildHelper拒绝或postMessage失败时也清零。
+	和mCreated一样用atomic,不用位域。
+	*/
+	std::atomic<bool> mBindPending;
 	bool mOnCreateCalled : 1;//=false
 	std::atomic<bool> mDestroy;// = false;
 	bool mDestroyMarkCalled : 1;

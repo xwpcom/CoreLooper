@@ -56,6 +56,19 @@ struct tagCancelRunnable
 	shared_ptr<Runnable>			mRunnable;
 };
 
+/*
+XiongWanPing(qoder) 2026.12.24
+跨线程注册用的信封。原来BM_ADD_CHILD传的是发送方栈上weak_ptr的地址,只有"同步等到派发完"
+才能保证那块内存有效;改成异步投递之后必须让信封自己持有child,
+否则消息还排在队列里child就可能已经析构。mSelfRef的用法同tagDelayedRunnable。
+*/
+struct tagAddChild
+{
+	shared_ptr<tagAddChild>			mSelfRef;
+	shared_ptr<Handler>				mChild;
+	string mName;
+};
+
 Handler::Handler()
 {
 	mInternalData = make_shared<tagHandlerInternalData>(this);
@@ -110,14 +123,20 @@ Handler::~Handler()
 		if (parent)
 		{
 			/* M1:带token而不是this,parent侧不需要也不应该解引用本对象 */
-			parent->sendMessage(BM_CHILD_DTOR,(WPARAM)mInternalData->mRegistryToken);
+			/*
+			XiongWanPing(qoder) 2026.12.24
+			改异步投递:消息只带一个long token,parent侧解不出任何本对象信息,晚一点处理没有正确性差别;
+			RemoveChildWeakRef_Impl里"找不到是正常情况"也说明这条本来就允许丢。
+			原来的同步等在win32线程上释放一个主looper的child时就会冻住界面(而且等的是一个没有返回值的动作)。
+			*/
+			parent->postMessage(BM_CHILD_DTOR,(WPARAM)mInternalData->mRegistryToken);
 		}
 	}
 }
 
 LRESULT Handler::sendMessage(UINT msg, WPARAM wp, LPARAM lp)
 {
-	if (!mInternalData->mCreated && msg!=BM_CREATE)
+	if (!IsMessageChannelReady() && msg!=BM_CREATE)
 	{
 		LogW(TAG, "fail sendMessage,need call Create()");
 		return 0;
@@ -150,9 +169,9 @@ LRESULT Handler::sendMessage(shared_ptr<Message> obj)
 
 LRESULT Handler::postMessage(shared_ptr<Message> obj)
 {
-	if (!IsCreated() || !obj)
+	if (!IsMessageChannelReady() || !obj)
 	{
-		LogW(TAG, "fail %s,IsCreated()=%d", __func__, IsCreated());
+		LogW(TAG, "fail %s,created=%d,pending=%d", __func__, (int)IsCreated(), (int)mInternalData->mBindPending);
 		return 0;
 	}
 
@@ -226,7 +245,7 @@ LRESULT Handler::postMessage(UINT msg, WPARAM wp, LPARAM lp)
 	handler还没Create或还没绑定looper时消息必然不会派发,原来返回0,
 	调用方(如PostDispose)按"已入队"放手自己持有的引用,于是对象静默消失或泄漏(R-10/R-40)。
 	*/
-	if (!mInternalData->mCreated)
+	if (!IsMessageChannelReady())
 	{
 		LogW(TAG, "fail postMessage,need call Create(),msg=%d,name=%s", msg, GetObjectName().c_str());
 		return -3;
@@ -272,6 +291,8 @@ LRESULT Handler::OnMessage(UINT msg, WPARAM wp, LPARAM lp)
 		{
 			beforeCreate();
 			mInternalData->mCreated = true;
+			/* XiongWanPing(qoder) 2026.12.24 注册已落地,消息通道不再依赖"排队中"这层放行(先置mCreated再清,中间没有空窗) */
+			mInternalData->mBindPending = false;
 			OnCreate();
 			if (!mInternalData->mOnCreateCalled)
 			{
@@ -329,9 +350,16 @@ LRESULT Handler::OnMessage(UINT msg, WPARAM wp, LPARAM lp)
 	}
 	case BM_ADD_CHILD:
 	{
-		weak_ptr<Handler> *child = (weak_ptr<Handler>*)wp;
-		const char *name = (const char*)lp;
-		return mInternalData->AddChildHelper(*child, name);
+		/*
+		XiongWanPing(qoder) 2026.12.24
+		信封由发送方make_shared保活,派发完放手(同BM_POST_RUNNABLE)。
+		放手放在AddChildHelper之后:child若此刻是最后一个引用,析构会往回投BM_CHILD_DTOR,
+		那时注册已经写进mChildren,删除只是把刚写进去的那条摘掉,顺序是安全的。
+		*/
+		auto info = (tagAddChild*)wp;
+		auto ret = mInternalData->AddChildHelper(info->mChild, info->mName);
+		info->mSelfRef = nullptr;
+		return ret;
 	}
 	case BM_FIND_OBJECT:
 	{
@@ -505,7 +533,48 @@ int Handler::AddChild(weak_ptr<Handler> child, string name)
 		return mInternalData->AddChildHelper(child, name);
 	}
 
-	return (int)sendMessage(BM_ADD_CHILD, (WPARAM)&child, (LPARAM)name.c_str());
+	/*
+	XiongWanPing(qoder) 2026.12.24
+	跨线程注册改成异步投递,不再同步send:
+	1)返回值在维护代码里没有任何使用点(全仓查过=、if、return三种接法都没有),同步等换不来东西;
+	2)同步等要求本线程在对端回话之前继续派发消息,win32线程做不到,这正是死锁的那条边;
+	3)原来的写法还把本线程栈上weak_ptr的地址投进了别人的队列。
+	这里按值取shared_ptr而不是照抄weak_ptr:异步窗口里得有人保活。
+	*/
+	auto childShared = child.lock();
+	if (!childShared)
+	{
+		LogW(TAG, "fail AddChild,child expired,name=%s", name.c_str());
+		return -1;
+	}
+
+	auto info = make_shared<tagAddChild>();
+	info->mSelfRef = info;
+	info->mChild = childShared;
+	info->mName = name;
+
+	/*
+	投递之前先把"绑定"(mThreadId+looper)就地做掉,否则AddChild之后紧接着对child的post/send
+	会因为未绑定looper或未Create被丢掉,而维护代码里这种写法非常多。
+	绑定的值和AddChildHelper里算出来的一致,做两遍是幂等的;
+	写进mChildren和跑OnCreate仍按FIFO排在队列里,派发顺序不变。
+	只接受全新的普通child(判据在TryPreBind里,和AddChildHelper同锁),其余原样交给注册消息。
+	*/
+	//looper自己的mInternalData->mLooper是空的(只有普通child会被AddChildHelper赋值),所以分两种取法
+	auto parentLooper = IsLooper() ? dynamic_pointer_cast<Looper>(shared_from_this()) : mInternalData->GetLooper();
+	bool preBound = childShared->mInternalData->TryPreBind(parentLooper, mThreadId);
+
+	auto ret = postMessage(BM_ADD_CHILD, (WPARAM)info.get());
+	if (ret)
+	{
+		info->mSelfRef = nullptr;
+		if (preBound)
+		{
+			/* 注册没排进去,放行也不能留着,恢复成AddChild之前的未绑定状态 */
+			childShared->mInternalData->UndoPreBind();
+		}
+	}
+	return (int)ret;
 }
 
 //避免在.h文件中引用Loop接口
@@ -649,7 +718,12 @@ void Handler::Create(shared_ptr<Handler> parent)
 		ret = parent->AddChild(shared_from_this());
 	}
 
-	if (ret==0 && !mInternalData->mCreated)
+	/*
+	XiongWanPing(qoder) 2026.12.24
+	跨线程AddChild现在只是把注册投进队列(ret==0不再意味着已Create),BM_CREATE由AddChildHelper补发。
+	这里再自己发一次就变成从本线程同步等应答(win32线程上正是那条死锁边),所以按mBindPending跳过。
+	*/
+	if (ret==0 && !mInternalData->mCreated && !mInternalData->mBindPending)
 	{
 		sendMessage(BM_CREATE);
 	}
@@ -813,7 +887,7 @@ void Handler::cancelRunnable(shared_ptr<Runnable> obj)
 
 LRESULT Handler::postRunnable(shared_ptr<Runnable> obj)
 {
-	if (!IsCreated() || !obj)
+	if (!IsMessageChannelReady() || !obj)
 	{
 		LogW(TAG,"fail %s,IsCreated()=%d",__func__, IsCreated());
 		return -1;
@@ -837,7 +911,7 @@ LRESULT Handler::postRunnable(shared_ptr<Runnable> obj)
 //obj如果没有外部引用,在Runnable执行后或者RemoveAllTimer时会被销毁
 LRESULT Handler::postDelayedRunnable(shared_ptr<Runnable> obj, UINT ms)
 {
-	if (!IsCreated() || !obj)
+	if (!IsMessageChannelReady() || !obj)
 	{
 		LogW(TAG,"%s fail",__func__);
 		ASSERT(FALSE);
@@ -865,6 +939,18 @@ LRESULT Handler::postDelayedRunnable(shared_ptr<Runnable> obj, UINT ms)
 bool Handler::IsCreated()const
 {
 	return mInternalData->mCreated;
+}
+
+/*
+XiongWanPing(qoder) 2026.12.24
+消息通道可否投递:已Create,或者跨线程AddChild已受理(绑定在本线程做完,mBindPending为true)。
+后者这段窗口里OnCreate还没跑,但BM_CREATE已经排在同一条队列的前面,
+现在投进去的消息一定在它之后派发,所以放开是安全的。
+Create()本身、Destroy、GetChild/FindObject这类"要求对象已经活着"的接口不看本标志,仍然用IsCreated()。
+*/
+bool Handler::IsMessageChannelReady()const
+{
+	return mInternalData->mCreated || mInternalData->mBindPending;
 }
 
 bool Handler::IsDestroyed()const

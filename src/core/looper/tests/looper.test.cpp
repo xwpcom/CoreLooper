@@ -35,6 +35,34 @@ XiongWanPing 2016~
 using namespace std;
 static const char* TAG = "Core";
 
+/*
+XiongWanPing(qoder) 2026.12.24
+跨线程同步sendMessage只能由真looper线程发起:测试线程是win32线程,借的是没有消息泵的
+stack looper,这种"阻塞且不派发"的等待框架已经用ASSERT禁掉了。
+本类把发送挪到自己的looper线程上(等应答期间照常派发自己队列),测出来的耗时才是
+app允许出现的形态;结果存成员,断言由测试线程做——在对端线程抛异常会带崩整个测试宿主。
+*/
+class AckSenderLooper :public Looper
+{
+public:
+	shared_ptr<Handler> mTarget;
+	UINT mMsg = 1234;
+	long mUsedMs = -1;
+	LRESULT mAck = -1;
+
+protected:
+	void OnCreate()
+	{
+		__super::OnCreate();
+
+		auto tickStart = ShellTool::GetTickCount64();
+		mAck = mTarget->sendMessage(mMsg);
+		mUsedMs = (long)(ShellTool::GetTickCount64() - tickStart);
+
+		PostQuitMessage();
+	}
+};
+
 namespace UnitTest
 {
 TEST_CLASS(Looper_)
@@ -294,17 +322,21 @@ public:
 
 		auto looper = make_shared<SlowLooper>();
 		looper->Create(nullptr);
+		for (int i = 0; i < 200 && !looper->IsRunning(); i++)
+		{
+			::Sleep(5);
+		}
 
-		auto tickStart = ShellTool::GetTickCount64();
-		auto ret = looper->sendMessage(1234);
-		auto usedMs = (long)(ShellTool::GetTickCount64() - tickStart);
+		auto sender = make_shared<AckSenderLooper>();
+		sender->mTarget = looper;
+		sender->StartRun();
 
 		LooperImpl::SetSendAckTimeoutMs(cmsOld);
 
 		/* 超时返回而不是挂死:远小于handler的1500ms阻塞 */
-		Assert::IsTrue(usedMs < 1000);
+		Assert::IsTrue(sender->mUsedMs < 1000);
 		/* 超时返回的是默认ack 0,不能是-1(app可能把返回值当指针) */
-		Assert::IsTrue(0 == ret);
+		Assert::IsTrue(0 == sender->mAck);
 		Assert::IsTrue(LooperImpl::GetGlobalSendAckTimeoutCount() > timeoutBefore);
 
 		looper->PostQuitMessage();
@@ -346,19 +378,19 @@ public:
 			::Sleep(5);
 		}
 
-		/* 从非looper线程同步发一条,走的正是app主线程那条等待路径 */
-		auto tickStart = ShellTool::GetTickCount64();
-		auto ret = looper->sendMessage(1234);
-		auto usedMs = (long)(ShellTool::GetTickCount64() - tickStart);
+		/* 同步等应答只能由looper线程发起:见AckSenderLooper,等待和唤醒逻辑与线程身份无关 */
+		auto sender = make_shared<AckSenderLooper>();
+		sender->mTarget = looper;
+		sender->StartRun();
 
 		LooperImpl::SetSendAckTimeoutMs(cmsOld);
 
 		/* 目标确实忙了120ms,不可能提前拿到应答 */
-		Assert::IsTrue(usedMs >= 100);
+		Assert::IsTrue(sender->mUsedMs >= 100);
 		/* 靠唤醒拿到真实ack(7)返回,而不是靠超时兜底(超时返回的是默认值0) */
-		Assert::IsTrue(7 == ret);
+		Assert::IsTrue(7 == sender->mAck);
 		/* 唤醒可靠时总耗时≈handler耗时,不会被拖到秒级 */
-		Assert::IsTrue(usedMs < 1000);
+		Assert::IsTrue(sender->mUsedMs < 1000);
 		Assert::IsTrue(timeoutBefore == LooperImpl::GetGlobalSendAckTimeoutCount());
 
 		looper->PostQuitMessage();
@@ -518,33 +550,85 @@ public:
 			}
 		};
 
+		/*
+		XiongWanPing(qoder) 2026.12.24
+		AddChild改成异步注册之后,调用线程上AddChild刚返回时child还没进mChildren,OnCreate也没跑,
+		紧跟着的FindObject一定看不到它。本用例的注册挪到looper自己线程的OnCreate里(同线程AddChild
+		仍走同步快速路径,时序确定);查URL则由另一个looper线程发起,这样第3点"跨线程走同一个覆写点"
+		的覆盖还在——它靠BM_FIND_OBJECT的同步应答拿结果,发送方是真looper线程,属于框架允许的形态。
+		*/
 		class WorkLooper :public Looper
 		{
 		public:
+			shared_ptr<MappingServer> mServer;
+			atomic<bool> mAttached{ false };
+
+		protected:
 			void OnCreate()
 			{
 				__super::OnCreate();
+
+				mServer = make_shared<MappingServer>();
+				/* 同线程AddChild是同步的:返回时BM_CREATE已跑完,mLeaf已就位 */
+				AddChild(mServer, "Server");
+
+				mAttached = true;
+			}
+		};
+
+		/* 查询结果留在成员里,断言由测试线程做——在对端线程抛异常会带崩整个测试宿主 */
+		class QueryLooper :public Looper
+		{
+		public:
+			shared_ptr<Handler> mRoot;
+			shared_ptr<MappingServer> mServer;
+			bool mHitLeaf = false;
+			bool mHitIsLeaf = false;
+			int mOverrideCount = 0;
+			bool mNoSuchKeyNull = false;
+			bool mPlainNameFound = false;
+
+		protected:
+			void OnCreate()
+			{
+				__super::OnCreate();
+
+				/* 1)命中自定义键 */
+				auto hit = mRoot->FindObject("Server[k1]");
+				mHitLeaf = (nullptr != hit);
+				mHitIsLeaf = (hit == mServer->mLeaf);
+				mOverrideCount = mServer->mOverrideCount.load();
+
+				/* 2)覆写认不出→退回基类按名解析,整条URL无匹配则返回空 */
+				mNoSuchKeyNull = (nullptr == mRoot->FindObject("Server[nosuchkey]"));
+
+				/* 3)不带方括号的常规URL不受影响 */
+				mPlainNameFound = (nullptr != mRoot->FindObject("Server"));
+
+				PostQuitMessage();
 			}
 		};
 
 		auto looper = make_shared<WorkLooper>();
 		looper->Start();
 
-		auto server = make_shared<MappingServer>();
-		/* AddChild是同步的:返回时BM_CREATE已跑完,mLeaf已就位 */
-		looper->AddChild(server, "Server");
+		/* 等注册在looper线程上落地,再跨线程查,免得撞上BM_CREATE还没跑的窗口 */
+		for (int i = 0; i < 200 && !looper->mAttached.load(); i++)
+		{
+			::Sleep(5);
+		}
+		Assert::IsTrue(looper->mAttached.load());
 
-		/* 1)命中自定义键 */
-		auto hit = looper->FindObject("Server[k1]");
-		Assert::IsTrue(nullptr != hit);
-		Assert::IsTrue(hit == server->mLeaf);
-		Assert::IsTrue(server->mOverrideCount.load() > 0);
+		auto query = make_shared<QueryLooper>();
+		query->mRoot = looper;
+		query->mServer = looper->mServer;
+		query->StartRun();
 
-		/* 2)覆写认不出→退回基类按名解析,整条URL无匹配则返回空 */
-		Assert::IsTrue(nullptr == looper->FindObject("Server[nosuchkey]"));
-
-		/* 3)不带方括号的常规URL不受影响 */
-		Assert::IsTrue(nullptr != looper->FindObject("Server"));
+		Assert::IsTrue(query->mHitLeaf);
+		Assert::IsTrue(query->mHitIsLeaf);
+		Assert::IsTrue(query->mOverrideCount > 0);
+		Assert::IsTrue(query->mNoSuchKeyNull);
+		Assert::IsTrue(query->mPlainNameFound);
 
 		looper->PostQuitMessage();
 	}

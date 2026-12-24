@@ -43,6 +43,7 @@ tagHandlerInternalData::tagHandlerInternalData(Handler* handler)
 	mRegistryToken = ++gRegistryTokenSeq;//M1:0留给"未分配",所以取号从1开始
 	mPassive = true;
 	mCreated = false;
+	mBindPending = false;//跨线程AddChild排队期间才为true
 	mOnCreateCalled = false;
 	mDestroy = false;
 	mDestroyMarkCalled = false;
@@ -222,6 +223,18 @@ int tagHandlerInternalData::AddChildHelper(weak_ptr<Handler> wpChild, string nam
 
 			LogW(TAG,"%s fail", __func__);
 			//ASSERT(FALSE);
+			/*
+			XiongWanPing(qoder) 2026.12.24
+			注册被拒,child不会收到BM_CREATE,把Handler::AddChild提前打开的消息通道收回,
+			免得它往后一直以为自己挂在这个looper上(只有跨线程AddChild会置这个标志)。
+			这里已持有gInternalDataCS,不能再进UndoPreBind(非递归锁),所以照它的写法就地还原。
+			*/
+			if (child->mInternalData->mBindPending)
+			{
+				child->mInternalData->mBindPending = false;
+				child->mThreadId = 0;
+				child->mInternalData->SetLooper(nullptr);
+			}
 			return -1;
 		}
 
@@ -462,7 +475,13 @@ void tagHandlerInternalData::RemoveChildWeakRef(long token)
 	else
 	{
 		/* M1:跨线程只传token,不再把正在析构的对象指针投进别人的队列 */
-		mHandler->sendMessage(BM_REMOVE_CHILD_WEAKREF, (WPARAM)token);
+		/*
+		XiongWanPing(qoder) 2026.12.24
+		和BM_CHILD_DTOR同一件事,也改异步:只带token,没有返回值可等。
+		父侧队列已经停了就丢一条,后果只是mChildren里多留一条已失效的weak_ptr,
+		而RemoveChildWeakRef_Impl本来就把"找不到"当正常情况,遍历侧也是用lock()判活的。
+		*/
+		mHandler->postMessage(BM_REMOVE_CHILD_WEAKREF, (WPARAM)token);
 	}
 }
 
@@ -586,6 +605,45 @@ void tagHandlerInternalData::SetLooper(shared_ptr<Looper> looper)
 {
 	AutoLock lock(&mLooperCS);
 	mLooper = looper;
+}
+
+/*
+XiongWanPing(qoder) 2026.12.24
+跨线程AddChild的"先绑定,后注册",让AddChild之后紧接着的post/send照旧可用(见Handler::AddChild)。
+锁序固定为gInternalDataCS -> mLooperCS,和AddChildHelper里的绑定一致,反过来不行。
+*/
+bool tagHandlerInternalData::TryPreBind(shared_ptr<Looper> parentLooper, DWORD threadId)
+{
+	if (!parentLooper)
+	{
+		return false;
+	}
+
+	AutoLock lock(&gInternalDataCS);
+	if (mIsLooper || mCreated || mBindPending || mHandler->mThreadId || mLooper)
+	{
+		//不是全新的普通child,归属交给AddChildHelper判断,这里不碰
+		return false;
+	}
+
+	mHandler->mThreadId = threadId;
+	SetLooper(parentLooper);
+	mBindPending = true;
+	return true;
+}
+
+void tagHandlerInternalData::UndoPreBind()
+{
+	AutoLock lock(&gInternalDataCS);
+	if (!mBindPending)
+	{
+		//这段绑定不是本次AddChild留下的,不动别人的状态
+		return;
+	}
+
+	mBindPending = false;
+	mHandler->mThreadId = 0;
+	SetLooper(nullptr);
 }
 
 string tagHandlerInternalData::GetName()const

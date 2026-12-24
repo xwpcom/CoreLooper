@@ -266,6 +266,15 @@ public:
 		}
 	}
 
+	/*
+	XiongWanPing(qoder) 2026.12.24
+	跨线程时注册是异步的:BM_ADD_CHILD排进parent的消息队列,调用方不等它完成。
+	为了不让"AddChild之后紧接着就用"的既有写法失效,绑定(mThreadId+looper)在调用线程就地做好,
+	所以之后对child的post/send都能入队,并且FIFO保证它们排在BM_CREATE(也就是OnCreate)之后派发。
+	仍然不能假定已生效的是:parent的mChildren里能查到它(FindObject/GetChild找不到)、OnCreate已经跑过、
+	SetTimer已可用。这些要么放进同一个postRunnable里,要么等child的OnCreate自己往下走。
+	同线程调用行为不变,仍然是立即生效。
+	*/
 	virtual int LOOPER_SAFE AddChild(weak_ptr<Handler> child, string name = "");
 	shared_ptr<Handler> LOOPER_SAFE GetParent()const;
 	string LOOPER_SAFE GetUrl()const;
@@ -393,6 +402,12 @@ protected:
 #define BindMessageEx(msg,entry) BindMessageEx_(msg, (PFN_OnMessage)entry)
 
 	virtual bool IsCreated()const;
+	/*
+	XiongWanPing(qoder) 2026.12.24
+	消息通道可否投递:已Create,或跨线程AddChild已受理(注册还在队列里排队)。
+	仅用于post/send这类消息接口,Create/Destroy/FindObject这些要求对象已活着的仍用IsCreated()。
+	*/
+	bool IsMessageChannelReady()const;
 	virtual bool IsDestroyed()const;
 	void MarkDestroyed();
 	void GetChildren(unordered_map<long*, weak_ptr<Handler>>& items);
