@@ -136,10 +136,10 @@ int SerialPort_Linux::SetComSpeed(int fd, unsigned int baud_rate)
 	struct termios options;
 
 	unsigned int speed_arr[] = { B0, B50,B75, B110, B134,B150 ,B200, B300, B600, B1200, B1800, B2400,
-		B4800,B9600, B19200,B38400, B57600,B115200,B230400 };/*baud rate table*/
+		B4800,B9600, B19200,B38400, B57600,B115200,B230400,B460800,B921600 };/*baud rate table*/
 
 	unsigned int name_arr[] = { 0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600,
-		19200, 38400, 57600, 115200, 230400 };
+		19200, 38400, 57600, 115200, 230400,460800,B921600 };
 
 	for (i = 0; i < sizeof(name_arr) / sizeof(int); i++)
 	{
