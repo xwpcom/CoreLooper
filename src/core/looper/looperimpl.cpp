@@ -279,7 +279,7 @@ LRESULT LooperImpl::OnMessage(UINT msg, WPARAM wp, LPARAM lp)
 		auto count = mLooperInternalData->mDestroyedHandlers.size();
 		if (count > 100)
 		{
-			LogV(TAG,"this=%p,gc size=%d", this, count);
+			LogV(TAG,"this=%p,thread=%s,gc size=%d", this, mThreadName.c_str(), count);
 		}
 
 		return 0;

@@ -67,6 +67,7 @@ struct tagLooperInternalData
 	std::map<void*, std::shared_ptr<Handler>> mDestroyedHandlers;
 	long	mTimerGC = 0;
 	int		mSeqGC = 0;
+	ULONGLONG				mTickGcDiag = 0;//gc diag日志的限频基准(looper线程内使用)
 };
 
 }
