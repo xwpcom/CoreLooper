@@ -38,6 +38,10 @@ public:
 	static void SetCurrentLooper(LooperImpl *);
 	static shared_ptr<Handler> Object(const string& url);
 
+	//XiongWanPing(qoder) 2026.12.26 当前调用线程是否win32原生线程:TLS没有looper,或挂着借自池的栈looper(MFC UI线程即此情形).
+	//它是looperimpl.cpp同步send断言(!mIsStackLooper)的规则侧公开出口,供Handler::Destroy等为该场景改走有界路径.
+	static bool IsStackLooperCaller();
+
 	virtual int Start();//在新创建的线程中运行
 	virtual int StartRun();//在当前OS原生线程中直接运行(不能在looper环境中)
 	int SetOwnerLooper(std::weak_ptr<Looper> owner);

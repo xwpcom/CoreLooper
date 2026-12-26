@@ -42,6 +42,17 @@ LooperImpl *LooperImpl::CurrentLooper()
 	return gBaseLooper;
 }
 
+bool LooperImpl::IsStackLooperCaller()
+{
+	/*
+	XiongWanPing(qoder) 2026.12.26
+	与looperimpl.cpp同步send断言同源:TLS无looper(纯win32线程)或挂栈looper(MFC UI线程借自池)都算win32侧调用,
+	这类线程干等不派活,不能对它做无界同步send.
+	*/
+	auto cur = CurrentLooper();
+	return (!cur) || cur->mLooperInternalData->mIsStackLooper;
+}
+
 bool LooperImpl::IsQuiting()const
 {
 	return mLooperInternalData->mBMQuit;

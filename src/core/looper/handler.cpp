@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "looper/handler.h"
 #include "looper/looper.h"
+#include "looper/looperimpl.h"
 #include "string/textseparator.h"
 #include "timermanager.h"
 #include "timernode.h"
@@ -865,6 +866,40 @@ void Handler::Destroy()
 	else
 	{
 		mInternalData->mDestroy = true;
+
+		/*
+		XiongWanPing(qoder) 2026.12.26
+		win32线程(MFC UI线程TLS挂的是借自池的栈looper)做同步send正是looperimpl.cpp:963断言禁止的场景:
+		调用方只干等不派活,目标looper若卡在驱动上就是关窗卡死/关闭时连环assert的根源.
+		改法:postRunnable把"自我sendMessage(BM_DESTROY)"投递回自己的looper(postRunnable内部持shared_from_this,
+		handler不会早析构,晚到执行安全);任务真正跑在自有looper线程上,那里同步send合法,
+		且OnDestroy里子handler必须同步级联销毁的语义(handler.cpp:651注释)完全不变.
+		事件等待有界2秒:超时说明目标looper当时派不了活,BM_DESTROY仍在队列里,恢复后会自动补跑,
+		调用方不再无限期挂住.真looper线程调用走原同步路径,行为与旧版一致.
+		*/
+		if (LooperImpl::IsStackLooperCaller())
+		{
+			auto self = shared_from_this();
+			HANDLE ev = CreateEvent(NULL, TRUE, FALSE, NULL);
+			postRunnable([self, ev]()
+			{
+				self->sendMessage(BM_DESTROY);
+				if (ev)
+				{
+					SetEvent(ev);
+				}
+			});
+			if (ev)
+			{
+				if (WAIT_OBJECT_0 != WaitForSingleObject(ev, 2000))
+				{
+					LogW(TAG, "Destroy bounded wait timeout,name=%s", GetObjectName().c_str());
+				}
+				CloseHandle(ev);
+			}
+			return;
+		}
+
 		sendMessage(BM_DESTROY);
 	}
 }

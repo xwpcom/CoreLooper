@@ -142,22 +142,27 @@ shared_ptr<HttpFormField> PostHandler_UploadFile::CreateField(const string& fiel
 	else if (tag == "jcamSnap")
 	{
 		/*
-		XiongWanPing(qoder) 2026.12.20
+		XiongWanPing(qoder) 2026.12.26
 		jcam设备上报抓拍:归档目录和文件名一律平台生成。
 		不采信设备传来的fileName(防穿越),也不采信设备时间
 		(有设备在2026年上报2028年的数据,会让按日期建立的目录跳档)。
-		落盘路径:<mediaRoot>/jcam/<uid>/yyyy-mm-dd/HHMMSS_mmm.jpg
+		落盘路径:<mediaRoot>/jcam/yyyy-mm-dd/<uid>/yyyy-mm-dd-HHMMSS_mmm.jpg
+		日期挪到最外层是配合libiot/src/jcam/retention.cpp的清理:到期日只需摘走顶层一个目录,
+		一轮扫描readdir的次数等于日期数而不是"设备数x日期数"。日期只到天会撞名(每台每天24张),
+		所以文件名必须带时分秒,毫秒防同一秒连拍,日期再重复一次是让单张图离开目录后仍自解释
 		*/
 		obj->params().Set("tag", tag);
 		obj->params().Set("uid", uid);
 
 		auto t = tagTimeMs::now();
-		folder = StringTool::Format("%s/jcam/%s/%04d-%02d-%02d"
+		folder = StringTool::Format("%s/jcam/%04d-%02d-%02d/%s"
 			, mWebConfig->mMediaRootPath.c_str()
-			, uid.c_str()
 			, t.year, t.month, t.day
+			, uid.c_str()
 		);
-		auto fileName = StringTool::Format("%02d%02d%02d_%03d.jpg", t.hour, t.minute, t.second, t.ms);
+		auto fileName = StringTool::Format("%04d-%02d-%02d-%02d%02d%02d_%03d.jpg"
+			, t.year, t.month, t.day, t.hour, t.minute, t.second, t.ms
+		);
 		obj->SetFileName(fileName);
 	}
 	else if (tag == "mcuLog")
