@@ -393,7 +393,18 @@ shared_ptr<Handler> tagHandlerInternalData::FindObject_Impl(const string& url)
 				auto root=obj->GetChild(name, nullptr);
 				if (!root)
 				{
-					LogV(TAG, "no find [%s]", name.c_str());
+					bool dump = true;
+#ifdef _CONFIG_HI3516
+					if (name == "McuManager")
+					{
+						dump = false;
+					}
+#endif
+					if (dump)
+					{
+						LogV(TAG, "no find [%s]", name.c_str());
+					}
+
 					return nullptr;
 				}
 

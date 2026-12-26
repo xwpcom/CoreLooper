@@ -162,7 +162,8 @@ int TcpClient_Linux::OnConnect(long handle, Bundle* extraInfo)
 	if (mVerbose)
 	{
 #ifndef _CONFIG_INGENIC
-		LogV(TAG, "(%p)%s#123,sock=%d,peer=[%s]", this,__func__, s, SockTool::GetPeerIP(s).c_str());
+		auto port = SockTool::GetLocalPort(s);
+		LogV(TAG, "(%p)%s#123,sock=%d,peer=[%s:%d]", this,__func__, s, SockTool::GetPeerIP(s).c_str(), port);
 #endif
 	}
 
@@ -483,10 +484,11 @@ void TcpClient_Linux::OnEvent(DWORD events)
 		getsockopt(mSock, SOL_SOCKET, SO_ERROR, (char *)&error, &len);
 		if (error)
 		{
+			//11 Resource temporarily unavailable
 			//128,Network is unreachable
 			//134(Transport endpoint is not connected)
 			//148 no route to host
-			if (error != 128 && error != 134 && error!=148)
+			if (error != 128 && error != 134 && error!=148 && error != 11)
 			{
 				LogW(TAG,"%s,addr=[%s],mSock=%d,events=0x%02x,peer(%s:%d)error=%d,%s",
 					__func__

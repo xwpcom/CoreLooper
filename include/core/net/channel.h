@@ -126,7 +126,7 @@ protected:
 	std::string		mLocalDesc;
 	std::string		mPeerDesc;
 	long		mTimerCheckAlive = 0;
-	bool mVerbose = true;
+	bool mVerbose = false;
 	const UINT mMessageClose= BindMessage(&Channel::HandleClose);
 };
 }
