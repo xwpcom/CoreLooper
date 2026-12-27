@@ -10,6 +10,7 @@
 #include "timerextrainfo.h"
 #include "message.inl"
 #include "handlerinternaldata.h"
+#include "thread/event.h"//Destroy有界等待用跨平台Event,win32原生API会挡死linux交叉编译
 
 #ifdef _CONFIG_HANDLER_PROC
 
@@ -880,22 +881,17 @@ void Handler::Destroy()
 		if (LooperImpl::IsStackLooperCaller())
 		{
 			auto self = shared_from_this();
-			HANDLE ev = CreateEvent(NULL, TRUE, FALSE, NULL);
+			//XiongWanPing(qoder) 2026.12.27 改用框架Bear::Core::Event:原CreateEvent系win32原生调用,
+			//hi3516/t21交叉编译无这些符号;Event语义等价(手动复位+有界Wait)
+			auto ev = make_shared<Event>(true, false);
 			postRunnable([self, ev]()
 			{
 				self->sendMessage(BM_DESTROY);
-				if (ev)
-				{
-					SetEvent(ev);
-				}
+				ev->Set();
 			});
-			if (ev)
+			if (!ev->Wait(2000))
 			{
-				if (WAIT_OBJECT_0 != WaitForSingleObject(ev, 2000))
-				{
-					LogW(TAG, "Destroy bounded wait timeout,name=%s", GetObjectName().c_str());
-				}
-				CloseHandle(ev);
+				LogW(TAG, "Destroy bounded wait timeout,name=%s", GetObjectName().c_str());
 			}
 			return;
 		}

@@ -1317,22 +1317,22 @@ public:
 			{
 				mChecked = true;
 				auto t = tagTimeMs::now();
-				//落盘结构:media/jcam/yyyy-mm-dd/uid/yyyy-mm-dd-HHMMSS_mmm.jpg,日期在最外层
+				//2026.12.27 落盘结构改为与生态流量cameraSnap同款:media/uid/yyyy-mm-dd/yyyy-mm-dd hhMMss.jpg
 				auto dateFolder = StringTool::Format("%04d-%02d-%02d", t.year, t.month, t.day);
-				auto jcamFolder = StringTool::Format("%s/media/jcam/%s/GUARD001", mDir.c_str(), dateFolder.c_str());
-				string jcamName;
-				auto n = CountFiles(jcamFolder, jcamName);
-				Append(StringTool::Format("case1 jcamFolder=[%s] files=%d name=[%s] len=%zd\n", jcamFolder.c_str(), n, jcamName.c_str(), File::Length(jcamFolder + "/" + jcamName)));
+				auto snapFolder = StringTool::Format("%s/media/GUARD001/%s", mDir.c_str(), dateFolder.c_str());
+				string snapName;
+				auto n = CountFiles(snapFolder, snapName);
+				Append(StringTool::Format("case1 snapFolder=[%s] files=%d name=[%s] len=%zd\n", snapFolder.c_str(), n, snapName.c_str(), File::Length(snapFolder + "/" + snapName)));
 				//目录和文件名由服务端生成,设备传的fileName要无效
-				Expect(n == 1, "jcamSnap在media/jcam/yyyy-mm-dd/uid下落1张图");
-				Expect(File::Length(jcamFolder + "/" + jcamName) == (size_t)mUploadBytes, "jcam落盘大小和上传一致");
-				Expect(jcamName != "evil.jpg" && jcamName.find("..") == string::npos, "jcam文件名由服务端生成,不采信设备");
-				//文件名带日期前缀和时分秒,同一天24张才不会互相覆盖
-				Expect(jcamName.substr(0, 11) == dateFolder + "-", "jcam文件名以日期开头,离开目录也自解释");
-				//yyyy-mm-dd-HHMMSS_mmm.jpg = 10+1+6+1+3+4
-				Expect(jcamName.length() == 25, "jcam文件名形如yyyy-mm-dd-HHMMSS_mmm.jpg");
-				//旧的uid在前的结构不该再出现
-				Expect(!File::PathIsDirectory(mDir + "/media/jcam/GUARD001"), "jcam不再按uid建顶层目录");
+				Expect(n == 1, "jcamSnap在media/uid/yyyy-mm-dd下落1张图");
+				Expect(File::Length(snapFolder + "/" + snapName) == (size_t)mUploadBytes, "jcam落盘大小和上传一致");
+				Expect(snapName != "evil.jpg" && snapName.find("..") == string::npos, "jcam文件名由服务端生成,不采信设备");
+				//文件名形如"yyyy-mm-dd hhMMss.jpg",与cameraSnap样本一致
+				Expect(snapName.substr(0, 11) == dateFolder + " ", "jcam文件名以日期开头且日期与目录一致");
+				//yyyy-mm-dd hhMMss.jpg = 10+1+6+4
+				Expect(snapName.length() == 21, "jcam文件名形如yyyy-mm-dd hhMMss.jpg");
+				//旧的media/jcam日期树不该再出现
+				Expect(!File::PathIsDirectory(mDir + "/media/jcam"), "jcamSnap不再写media/jcam日期树");
 
 				auto snapFile = StringTool::Format("%s/media/GUARD001/2026-12-20/evil.jpg", mDir.c_str());
 				Append(StringTool::Format("case2 snapFile=[%s] exists=%d\n", snapFile.c_str(), File::FileExists(snapFile) ? 1 : 0));
