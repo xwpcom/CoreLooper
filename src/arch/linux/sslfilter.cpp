@@ -203,6 +203,12 @@ void SslFilter::flushReadBio() {
 
 	if (!total) {
 		//未有数据
+		//XiongWanPing(qoder) 2026.12.28 台架诊断:WANT_READ属握手等待正常态,其余报出来
+		int lastErr = wolfSSL_get_error(mSSL.get(), nread);
+		if (nread <= 0 && lastErr != WOLFSSL_ERROR_WANT_READ)
+		{
+			LogW(TAG, "wolfSSL_read nread=%d,err=%d", nread, lastErr);
+		}
 		return;
 	}
 
@@ -257,9 +263,22 @@ void SslFilter::flush() {
 
 bool SslFilter::setHost(const char* host) {
 #ifdef SSL_ENABLE_SNI
+	//XiongWanPing(qoder) 2026.12.28 实现SNI:阿里云OSS等按域名vhost的服务器,ClientHello缺SNI会被直接掐断
+	//(hi3516实测PUT jjystore.oss.jjyip.com握手后无响应,error=-1);须在wolfSSL_connect(见onConnect)前调用
 	//return 0 != SSL_set_tlsext_host_name(mSSL.get(), host);
 	//return 0 != wolfSSL_set_tlsext_host_name(mSSL.get(), host);
-	LogW(TAG, "todo:%s",__func__);
+	if (mSSL && host && *host)
+	{
+#ifdef HAVE_SNI
+		auto ret = wolfSSL_UseSNI(mSSL.get(), WOLFSSL_SNI_HOST_NAME, host, (unsigned short)strlen(host));
+		LogI(TAG, "wolfSSL_UseSNI(%s) ret=%d", host, ret);
+		return ret == WOLFSSL_SUCCESS;
+#else
+		//XiongWanPing(qoder) 2026.12.28 t21链的预编libwolfssl.a未开SNI,头文件里wolfSSL_UseSNI声明被#ifdef摘掉,
+		//再摘一层保证能编过:t21不发SNI(它暂无OSS直传);hi3516在src/CMakeLists.txt定义了HAVE_SNI走上分支
+		return false;
+#endif//HAVE_SNI
+	}
 #endif//SSL_ENABLE_SNI
 	return false;
 }
@@ -275,10 +294,8 @@ void SslFilter::onConnect()
 	if (!mSendHandshake)
 	{
 		auto ret = wolfSSL_connect(mSSL.get());
-		if (mVerbose)
-		{
-			LogV(TAG, "wolfSSL_connect ret=%d", ret);
-		}
+		//XiongWanPing(qoder) 2026.12.28 台架诊断:握手发起结果直打(含get_error),定位OSS PUT掐断原因
+		LogI(TAG, "client wolfSSL_connect ret=%d,err=%d", ret, ret!=WOLFSSL_SUCCESS ? wolfSSL_get_error(mSSL.get(), ret) : 0);
 		mSendHandshake = true;
 
 		flush();

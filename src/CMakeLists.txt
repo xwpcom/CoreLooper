@@ -25,6 +25,12 @@ if(_CONFIG_INGENIC OR _CONFIG_HI3516)
 endif()
 set_target_properties(corelooper PROPERTIES COMPILE_FLAGS "-std=c++11")
 
+#XiongWanPing(qoder) 2026.12.28 sslfilter.cpp可见wolfSSL_UseSNI声明需带HAVE_SNI宏,与wolfssl库侧
+#WOLFSSL_SNI=yes口径一致;限hi3516:t21预编libwolfssl.a未必带SNI实现,加宏反而断链
+if(_CONFIG_HI3516 AND _ENABLE_WOLFSSL)
+	target_compile_definitions(corelooper PRIVATE HAVE_SNI)
+endif()
+
 SET(SRC_DIR ${PROJECT_SOURCE_DIR}/src)
 SET(INCLUDE_ROOT ${PROJECT_SOURCE_DIR}/include)
 SET(INCLUDE_CORE ${INCLUDE_ROOT}/core)

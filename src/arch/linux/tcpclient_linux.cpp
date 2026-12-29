@@ -206,6 +206,11 @@ int TcpClient_Linux::OnConnect(long handle, Bundle* extraInfo)
 	#ifdef _CONFIG_WOLFSSL
 		if (!mServerSide && mSslFilter)
 		{
+			//XiongWanPing(qoder) 2026.12.28 握手前挂SNI(仅域名;直连IP不塞,免得SNI里出现非法值)
+			if (!SockTool::IsValidIP(mAddress.c_str()))
+			{
+				mSslFilter->setHost(mAddress.c_str());
+			}
 			mSslFilter->onConnect();
 		}
 	#endif

@@ -94,6 +94,11 @@ else(_CONFIG_INGENIC)
 
 endif(_CONFIG_INGENIC)
 
+#XiongWanPing(qoder) 2026.12.28 hi3516的OSS直传要发SNI(自定义域选证书),本仓库wolfssl.11.22默认WOLFSSL_SNI=off,
+#不开则wolfSSL_UseSNI声明和实现都被#ifdef摘掉;进子工程前FORCE(t21链的是独立预编.a,不受此处影响)
+if(_CONFIG_HI3516)
+	set(WOLFSSL_SNI "yes" CACHE STRING "wolfSSL SNI" FORCE)
+endif()
 add_subdirectory(${WOLFSSL_DIR})
 if(CMAKE_BUILD_EXAMPLES)
   add_subdirectory(demo)

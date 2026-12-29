@@ -38,7 +38,8 @@ void JniMainLooper::CheckCreateJniMainLooper()
 		auto obj = make_shared<JniMainLooper>();
 		gInstance = obj;//make self alive forever
 		obj->Start();
-		obj->sendMessage(BM_NULL);
+		//XiongWanPing(qoder) 2026.12.28 同MainFrm:JNI入口线程多为stack looper,sendMessage会同步等应答(looperimpl.cpp:974禁止),BM_NULL是no-op踢拍,改postMessage
+		obj->postMessage(BM_NULL);
 	}
 
 }
