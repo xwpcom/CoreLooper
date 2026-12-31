@@ -180,6 +180,15 @@ void WebSocketHandler::onWebSocketDecodePlayload(const WebSocketHeader& header, 
 	{
 		//DV("this=%p,close",this);
 		SignalOnWebSocketClosed(this);
+
+		//XiongWanPing(qoder) 2026.12.31 收到close帧按RFC6455回一个close帧并断开信道;此前只发事件不断TCP,
+		//浏览器ws.close()的关闭握手悬置,onclose一直不触发,网页点断开像没反应;信道断开后OnClose还有兜底清理
+		if (mChannel)
+		{
+			BYTE ack[2] = { 0x88, 0x00 };//fin+opcode close,空载荷,服务端->客户端不掩码
+			mChannel->Send(ack, sizeof(ack));
+			mChannel->Close();
+		}
 	}
 }
 
