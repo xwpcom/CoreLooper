@@ -172,6 +172,10 @@ shared_ptr<HttpFormField> PostHandler_UploadFile::CreateField(const string& fiel
 	}
 	else if (tag == "file")
 	{
+		//XiongWanPing(qoder) 2026.12.31 mParams不会自动带上url参数,只有显式Set的才会传到OnUploadFile;
+		//不set则FileUploadManagerJJY收到空tag,走不进file分支,ack为空,浏览器上传会卡在等应答
+		obj->params().Set("tag", tag);
+		obj->params().Set("uid", uid);
 		folder = StringTool::Format("C:/iot/web/file/%s", uid.c_str());
 		auto fileName = params.GetString("fileName");
 		obj->SetFileName(fileName);

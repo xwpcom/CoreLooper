@@ -89,8 +89,12 @@ int HttpRequest::Input(ByteBuffer& inbox)
 			auto ack = mHttpPostHandler->GetAck();
 			if (ack.empty())
 			{
+				//XiongWanPing(qoder) 2026.12.31 与下面transform分支的空ack兜底同款:
+				//只发"200 OK\r\n\r\n"时chrome的fetch等不到body结束,大文件分片上传会表现为卡死
 				ack=
 					"HTTP/1.1 200 OK\r\n"
+					"Connection: close\r\n"
+					"Content-Length: 0\r\n"
 					"\r\n"
 				;
 			}
