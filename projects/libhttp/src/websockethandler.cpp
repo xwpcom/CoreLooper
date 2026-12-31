@@ -115,7 +115,7 @@ void WebSocketHandler::CheckSend()
 			WebSocketHeader header;
 			header._fin = true;
 			header._reserved = 0;
-			header._opcode = WebSocketHeader::TEXT;//这里要设置为TEXT,如果设置为BINARY,则微信小程序中websocket收到数据时，要自行转为string
+			header._opcode = mSendBinary ? WebSocketHeader::BINARY : WebSocketHeader::TEXT;//这里要设置为TEXT,如果设置为BINARY,则微信小程序中websocket收到数据时，要自行转为string//XiongWanPing(qoder) 2026.12.31 SetSendBinary(true)时改发BINARY
 			header._mask_flag = false;
 			WebSocketSplitter::encode(header, (uint8_t*)pData, len);//编码数据保存在mWebSocketOutbox
 			mOutbox.clear();

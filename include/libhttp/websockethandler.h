@@ -18,6 +18,11 @@ public:
 	sigslot::signal1 <Bear::Core::Handler*>			SignalOnWebSocketClosed;
 	sigslot::signal1<Handler*>				SignalOnWebSocketReadySend;
 	virtual void Send(Handler*, ByteBuffer& box);
+	//XiongWanPing(qoder) 2026.12.31 默认仍发TEXT(小程序兼容);需要传裸字节(如终端数据)时置为true则发BINARY帧
+	void SetSendBinary(bool binary)
+	{
+		mSendBinary = binary;
+	}
 	void OnWSHandlerDestroy(Handler*);
 	void Attach(shared_ptr<Channel> channel);
 	string peer();
@@ -37,6 +42,7 @@ protected:
 
 	ByteBuffer mOutbox;
 	ByteBuffer mWebSocketOutbox;//存放由onWebSocketEncodeData编码后的数据，直接发给对方websocket接收
+	bool mSendBinary = false;
 };
 
 
